@@ -1,0 +1,259 @@
+@import "tailwindcss";
+
+/* =========================================================
+   Light Theme — aligned with vercel.com/design.md
+   ========================================================= */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --ds-background-200: #fafafa;
+  --ds-background-100: #ffffff;
+  --ds-gray-100: #f2f2f2;
+  --ds-gray-200: #ebebeb;
+  --ds-gray-300: #e6e6e6;
+  --ds-gray-400: #eaeaea;
+  --ds-gray-700: #8f8f8f;
+  --ds-gray-900: #666666;
+  --ds-gray-1000: #171717;
+
+  --ds-border-alpha: rgba(0, 0, 0, 0.08);
+  --ds-shadow-border: 0 0 0 1px var(--ds-border-alpha);
+  --ds-shadow-small: 0 2px 4px rgba(0, 0, 0, 0.04);
+  --ds-shadow-menu: 0 4px 12px rgba(0, 0, 0, 0.08), 0 0 0 1px var(--ds-border-alpha);
+
+  --ds-accent-blue: #0070f3;
+  --ds-accent-blue-bg: rgba(0, 112, 243, 0.08);
+  --ds-status-success: #0070f3;
+  --ds-status-emerald: #17a34a;
+  --ds-status-amber: #d97706;
+  --ds-status-red: #e5484d;
+
+  --ds-heat-0: #f2f2f2;
+  --ds-heat-1: #d4d4d4;
+  --ds-heat-2: #a3a3a3;
+  --ds-heat-3: #525252;
+  --ds-heat-4: #171717;
+}
+
+/* =========================================================
+   Dark Theme — aligned with vercel.com/design.dark.md
+   ========================================================= */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --ds-background-200: #000000;
+  --ds-background-100: #0a0a0a;
+  --ds-gray-100: #1a1a1a;
+  --ds-gray-200: #1f1f1f;
+  --ds-gray-300: #292929;
+  --ds-gray-400: #2e2e2e;
+  --ds-gray-700: #666666;
+  --ds-gray-900: #a1a1a1;
+  --ds-gray-1000: #ededed;
+
+  --ds-border-alpha: rgba(255, 255, 255, 0.14);
+  --ds-shadow-border: 0 0 0 1px var(--ds-border-alpha);
+  --ds-shadow-small: 0 2px 6px rgba(0, 0, 0, 0.4);
+  --ds-shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.7), 0 0 0 1px var(--ds-border-alpha);
+
+  --ds-accent-blue: #3291ff;
+  --ds-accent-blue-bg: rgba(50, 145, 255, 0.14);
+  --ds-status-success: #3291ff;
+  --ds-status-emerald: #45a557;
+  --ds-status-amber: #f5a623;
+  --ds-status-red: #ff6166;
+
+  --ds-heat-0: #161616;
+  --ds-heat-1: #333333;
+  --ds-heat-2: #5c5c5c;
+  --ds-heat-3: #999999;
+  --ds-heat-4: #ededed;
+}
+
+:root {
+  --font-sans: 'Geist Variable', 'Geist', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+  --font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--ds-background-200);
+  color: var(--ds-gray-1000);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.kpi-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  font-weight: 600;
+}
+
+.ds-card {
+  background-color: var(--ds-background-100);
+  box-shadow: var(--ds-shadow-border);
+  border-radius: 10px;
+}
+
+.ds-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ds-gray-1000);
+  background-color: var(--ds-background-100);
+  box-shadow: var(--ds-shadow-border);
+  border: 0;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.ds-btn:hover:not(:disabled) {
+  background-color: var(--ds-gray-100);
+}
+
+.ds-btn:active:not(:disabled) {
+  background-color: var(--ds-gray-200);
+}
+
+.ds-btn:focus-visible,
+.ds-input:focus-visible,
+.ds-select:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ds-accent-blue);
+}
+
+.ds-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ds-btn-primary {
+  background-color: var(--ds-gray-1000);
+  color: var(--ds-background-100);
+  box-shadow: none;
+}
+
+.ds-btn-primary:hover:not(:disabled) {
+  opacity: 0.88;
+  background-color: var(--ds-gray-1000);
+}
+
+.ds-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--ds-gray-900);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  position: relative;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.ds-icon-btn:hover {
+  background-color: var(--ds-gray-100);
+  color: var(--ds-gray-1000);
+}
+
+.ds-icon-btn[data-active="true"] {
+  background-color: var(--ds-gray-200);
+  color: var(--ds-gray-1000);
+  box-shadow: var(--ds-shadow-border);
+}
+
+.ds-icon-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ds-accent-blue);
+}
+
+.ds-input,
+.ds-select {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--ds-gray-1000);
+  background-color: var(--ds-background-100);
+  box-shadow: var(--ds-shadow-border);
+  border: 0;
+  font-family: inherit;
+}
+
+.ds-input::placeholder {
+  color: var(--ds-gray-700);
+}
+
+.ds-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  background-color: var(--ds-gray-100);
+  color: var(--ds-gray-900);
+  box-shadow: var(--ds-shadow-border);
+}
+
+.ds-pill-est {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 18px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--ds-status-amber);
+  background-color: var(--ds-gray-100);
+  box-shadow: var(--ds-shadow-border);
+}
+
+.desktop-no-select,
+.desktop-no-select * {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.desktop-no-select input,
+.desktop-no-select textarea,
+.desktop-no-select select,
+.desktop-no-select [contenteditable="true"],
+.desktop-no-select .allow-select,
+.desktop-no-select .allow-select * {
+  user-select: text;
+  -webkit-user-select: text;
+}

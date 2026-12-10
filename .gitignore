@@ -1,0 +1,17 @@
+# Binaries & build outputs
+*.exe
+core/usagesc
+dist/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/binaries/
+
+# Frontend dependencies
+node_modules/
+
+# Local SQLite, caches & logs
+*.db
+*.db-wal
+*.db-shm
+*.log
+.gocache/
+.gotmp/

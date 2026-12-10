@@ -1,0 +1,292 @@
+import { computed, reactive, watch } from 'vue'
+import { DemoAdapter } from '@/adapters/demo'
+import { ApiError, LocalGoAdapter, normalizeBaseUrl, resolveInitialConnection } from '@/adapters/localGo'
+import type { DataAdapter } from '@/adapters/types'
+import type { CurrencyCode, DeviceSummary, NavTab, PeriodPreset, ThemeMode, UsageQuery } from '@/types/api'
+import { computePeriodRange } from '@/utils/format'
+
+export interface ToastItem {
+  id: number
+  kind: 'info' | 'success' | 'warn' | 'error'
+  message: string
+}
+
+const VALID_TABS: NavTab[] = ['overview', 'sessions', 'models', 'settings']
+
+function parseHashTab(): NavTab {
+  if (typeof window === 'undefined') return 'overview'
+  const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0] as NavTab
+  return VALID_TABS.includes(raw) ? raw : 'overview'
+}
+
+function initialDebugMode(): boolean {
+  try {
+    return localStorage.getItem('usagesc_debug_mode') === '1'
+  } catch {
+    return false
+  }
+}
+
+function initialTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem('usagesc_theme')
+    if (saved === 'light' || saved === 'dark') return saved
+  } catch {
+    // ignore
+  }
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+    return 'dark'
+  }
+  return 'light'
+}
+
+function applyTheme(theme: ThemeMode) {
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.theme = theme
+  }
+  try {
+    localStorage.setItem('usagesc_theme', theme)
+  } catch {
+    // ignore
+  }
+}
+
+const liveAdapter = new LocalGoAdapter()
+const demoAdapter = new DemoAdapter()
+
+export const appState = reactive({
+  activeTab: parseHashTab() as NavTab,
+  theme: initialTheme() as ThemeMode,
+  debugMode: initialDebugMode(),
+  period: '30d' as PeriodPreset,
+  customDay: null as string | null,
+  device: 'all',
+  tool: 'all',
+  includeEst: true,
+  currency: 'USD' as CurrencyCode,
+  cnyRate: 7.25,
+  connectionMode: 'live' as 'live' | 'demo',
+  connectionStatus: 'connecting' as 'connecting' | 'connected' | 'offline' | 'unauthorized',
+  connectionError: '',
+  apiBase: 'http://127.0.0.1:18080',
+  apiToken: '',
+  showConnectPanel: false,
+  syncing: false,
+  lastUpdatedMS: 0,
+  refreshVersion: 0,
+  devices: [] as DeviceSummary[],
+  toasts: [] as ToastItem[],
+})
+
+let toastSeq = 1
+let sseCleanup: (() => void) | null = null
+let initialized = false
+
+export function pushToast(message: string, kind: ToastItem['kind'] = 'info') {
+  const id = toastSeq++
+  appState.toasts.push({ id, kind, message })
+  setTimeout(() => {
+    const idx = appState.toasts.findIndex((t) => t.id === id)
+    if (idx >= 0) appState.toasts.splice(idx, 1)
+  }, 4000)
+}
+
+export function setTab(tab: NavTab) {
+  appState.activeTab = tab
+  if (typeof window !== 'undefined') {
+    const nextHash = `#/${tab}`
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash
+    }
+  }
+}
+
+export function toggleTheme() {
+  appState.theme = appState.theme === 'dark' ? 'light' : 'dark'
+  applyTheme(appState.theme)
+}
+
+export function setDebugMode(enabled: boolean) {
+  appState.debugMode = enabled
+  try {
+    localStorage.setItem('usagesc_debug_mode', enabled ? '1' : '0')
+  } catch {
+    // ignore
+  }
+}
+
+export function toggleCurrency() {
+  appState.currency = appState.currency === 'USD' ? 'CNY' : 'USD'
+}
+
+export function drillDownToDay(dayKey: string) {
+  appState.customDay = dayKey
+  setTab('sessions')
+}
+
+export function selectDevice(deviceId: string) {
+  appState.device = deviceId
+  setTab('overview')
+}
+
+export function getActiveAdapter(): DataAdapter {
+  return appState.connectionMode === 'demo' ? demoAdapter : liveAdapter
+}
+
+export const currentQuery = computed<UsageQuery>(() => {
+  const range = computePeriodRange(appState.period, appState.customDay)
+  return {
+    from: range.fromMS,
+    to: range.toMS,
+    device: appState.device,
+    tool: appState.tool,
+    include_est: appState.includeEst,
+    currency: appState.currency,
+  }
+})
+
+export function handleAdapterError(err: unknown) {
+  if (err instanceof ApiError && err.status === 401) {
+    appState.connectionStatus = 'unauthorized'
+    appState.connectionError = err.message
+    appState.showConnectPanel = true
+    return
+  }
+  if (err instanceof TypeError || (err instanceof Error && /fetch|network/i.test(err.message))) {
+    if (appState.connectionMode === 'live') {
+      appState.connectionStatus = 'offline'
+      appState.connectionError = err.message
+    }
+  }
+}
+
+export async function connectLiveDaemon(baseUrl?: string, token?: string): Promise<boolean> {
+  if (baseUrl !== undefined) {
+    appState.apiBase = normalizeBaseUrl(baseUrl)
+    try {
+      localStorage.setItem('usagesc_api_base', appState.apiBase)
+    } catch {
+      // ignore
+    }
+  }
+  if (token !== undefined) {
+    appState.apiToken = token.trim()
+    try {
+      localStorage.setItem('usagesc_api_token', appState.apiToken)
+    } catch {
+      // ignore
+    }
+  }
+
+  appState.connectionMode = 'live'
+  appState.connectionStatus = 'connecting'
+  appState.connectionError = ''
+  liveAdapter.setConnection({ baseUrl: appState.apiBase, token: appState.apiToken })
+
+  try {
+    await liveAdapter.health()
+    const [pricing, devices] = await Promise.all([
+      liveAdapter.getPricing(),
+      liveAdapter.getDevices(appState.includeEst),
+    ])
+    appState.cnyRate = pricing.cny_rate > 0 ? pricing.cny_rate : 7.25
+    appState.currency = pricing.currency || 'USD'
+    appState.devices = devices
+    appState.connectionStatus = 'connected'
+    appState.showConnectPanel = false
+    appState.lastUpdatedMS = Date.now()
+    appState.refreshVersion++
+    startSseSubscription()
+    return true
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      appState.connectionStatus = 'unauthorized'
+      appState.connectionError = err.message
+    } else {
+      appState.connectionStatus = 'offline'
+      appState.connectionError = err instanceof Error ? err.message : 'Unable to reach daemon'
+    }
+    appState.showConnectPanel = true
+    return false
+  }
+}
+
+export async function switchToDemoMode() {
+  if (sseCleanup) {
+    sseCleanup()
+    sseCleanup = null
+  }
+  appState.connectionMode = 'demo'
+  appState.connectionStatus = 'connected'
+  appState.connectionError = ''
+  appState.showConnectPanel = false
+  const [pricing, devices] = await Promise.all([
+    demoAdapter.getPricing(),
+    demoAdapter.getDevices(appState.includeEst),
+  ])
+  appState.cnyRate = pricing.cny_rate
+  appState.devices = devices
+  appState.lastUpdatedMS = Date.now()
+  appState.refreshVersion++
+}
+
+function startSseSubscription() {
+  if (sseCleanup) {
+    sseCleanup()
+    sseCleanup = null
+  }
+  if (appState.connectionMode !== 'live') return
+  sseCleanup = liveAdapter.subscribeEvents((ev) => {
+    if (ev.event === 'scan_completed' || ev.event === 'tray_dirty') {
+      appState.lastUpdatedMS = Date.now()
+      appState.refreshVersion++
+    } else if (ev.event === 'budget_alert') {
+      const ruleName = String(ev.data.rule_name ?? 'Budget')
+      const level = String(ev.data.level ?? 'warn')
+      pushToast(`${ruleName}: ${level}`, level === 'exceeded' ? 'error' : 'warn')
+    }
+  })
+}
+
+export async function triggerSyncNow(): Promise<number> {
+  if (appState.syncing) return 0
+  appState.syncing = true
+  try {
+    const adapter = getActiveAdapter()
+    const res = await adapter.triggerSync({ scan: true, push: false, pull: false })
+    appState.lastUpdatedMS = Date.now()
+    appState.devices = await adapter.getDevices(appState.includeEst)
+    appState.refreshVersion++
+    return res.ingested ?? 0
+  } finally {
+    appState.syncing = false
+  }
+}
+
+export async function initAppState() {
+  if (initialized) return
+  initialized = true
+  applyTheme(appState.theme)
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('hashchange', () => {
+      appState.activeTab = parseHashTab()
+    })
+  }
+
+  watch(
+    () => appState.includeEst,
+    async () => {
+      try {
+        appState.devices = await getActiveAdapter().getDevices(appState.includeEst)
+      } catch {
+        // ignore
+      }
+    },
+  )
+
+  const conn = await resolveInitialConnection()
+  appState.apiBase = conn.baseUrl
+  appState.apiToken = conn.token
+  await connectLiveDaemon()
+}
