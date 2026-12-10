@@ -3,6 +3,7 @@
 package pricing
 
 import (
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -10,8 +11,25 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return false
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
 func detectSystemProxy(req *http.Request) (*url.URL, error) {
 	if req == nil || req.URL == nil {
+		return nil, nil
+	}
+	if isLoopbackHost(req.URL.Hostname()) {
 		return nil, nil
 	}
 	k, err := registry.OpenKey(

@@ -2,6 +2,7 @@ package pricing
 
 import (
 	"context"
+	"crypto/tls"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -276,7 +277,8 @@ func (f *flexFloat64) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func newPricingHTTPClient() *http.Client {
+// NewHTTPClient builds an HTTP client honoring environment and Windows system proxies.
+func NewHTTPClient(timeout time.Duration, insecureTLS bool) *http.Client {
 	tr := &http.Transport{
 		Proxy: func(req *http.Request) (*url.URL, error) {
 			if u, err := http.ProxyFromEnvironment(req); err == nil && u != nil {
@@ -285,10 +287,17 @@ func newPricingHTTPClient() *http.Client {
 			return detectSystemProxy(req)
 		},
 	}
+	if insecureTLS {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
 	return &http.Client{
-		Timeout:   30 * time.Second,
+		Timeout:   timeout,
 		Transport: tr,
 	}
+}
+
+func newPricingHTTPClient() *http.Client {
+	return NewHTTPClient(30*time.Second, false)
 }
 
 func fetchJSONBody(ctx context.Context, client *http.Client, targetURL string) ([]byte, error) {

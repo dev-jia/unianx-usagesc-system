@@ -14,6 +14,8 @@ import type {
   SessionsResponse,
   SSEEventPayload,
   SyncConfig,
+  SyncStatusResponse,
+  SyncTestResult,
   SyncTriggerResult,
   TimeseriesPoint,
   TimeseriesQuery,
@@ -47,6 +49,11 @@ export interface DataAdapter {
   putBudgets(items: BudgetRule[]): Promise<void>
   getSyncConfig(): Promise<SyncConfig>
   putSyncConfig(cfg: SyncConfig): Promise<void>
-  triggerSync(opts?: { scan?: boolean; push?: boolean; pull?: boolean }): Promise<SyncTriggerResult>
+  getSyncStatus(): Promise<SyncStatusResponse>
+  testSyncConnection(payload?: {
+    config?: SyncConfig
+    secrets?: Record<string, string>
+  }): Promise<SyncTestResult>
+  triggerSync(opts?: { scan?: boolean; push?: boolean; pull?: boolean; force?: boolean }): Promise<SyncTriggerResult>
   subscribeEvents(onEvent: (ev: SSEEventPayload) => void): () => void
 }

@@ -2,7 +2,7 @@ import { computed, reactive, watch } from 'vue'
 import { DemoAdapter } from '@/adapters/demo'
 import { ApiError, LocalGoAdapter, normalizeBaseUrl, resolveInitialConnection } from '@/adapters/localGo'
 import type { DataAdapter } from '@/adapters/types'
-import type { CurrencyCode, DeviceSummary, NavTab, PeriodPreset, ThemeMode, UsageQuery } from '@/types/api'
+import type { CurrencyCode, DeviceSummary, NavTab, PeriodPreset, SyncTriggerResult, ThemeMode, UsageQuery } from '@/types/api'
 import { computePeriodRange } from '@/utils/format'
 
 export interface ToastItem {
@@ -72,6 +72,10 @@ export const appState = reactive({
   apiToken: '',
   showConnectPanel: false,
   syncing: false,
+  syncStatus: 'disabled',
+  lastSyncedMS: 0,
+  lastSyncError: '',
+  dirtyMonths: 0,
   lastUpdatedMS: 0,
   refreshVersion: 0,
   devices: [] as DeviceSummary[],
@@ -240,6 +244,25 @@ function startSseSubscription() {
     if (ev.event === 'scan_completed' || ev.event === 'tray_dirty') {
       appState.lastUpdatedMS = Date.now()
       appState.refreshVersion++
+    } else if (ev.event === 'sync_state') {
+      appState.syncStatus = String(ev.data.status ?? appState.syncStatus)
+      appState.syncing = Boolean(ev.data.syncing)
+      if (typeof ev.data.last_synced_ms === 'number' && ev.data.last_synced_ms > 0) {
+        appState.lastSyncedMS = ev.data.last_synced_ms
+      }
+      if (typeof ev.data.last_error === 'string') {
+        appState.lastSyncError = ev.data.last_error
+      } else if (appState.syncStatus === 'ok') {
+        appState.lastSyncError = ''
+      }
+      if (typeof ev.data.pulled_events === 'number' && ev.data.pulled_events > 0) {
+        appState.refreshVersion++
+      }
+    } else if (ev.event === 'sync_error') {
+      const msg = String(ev.data.message ?? 'Sync failed')
+      appState.lastSyncError = msg
+      appState.syncStatus = 'error'
+      pushToast(msg, 'error')
     } else if (ev.event === 'budget_alert') {
       const ruleName = String(ev.data.rule_name ?? 'Budget')
       const level = String(ev.data.level ?? 'warn')
@@ -248,16 +271,24 @@ function startSseSubscription() {
   })
 }
 
-export async function triggerSyncNow(): Promise<number> {
-  if (appState.syncing) return 0
+export async function triggerSyncNow(): Promise<SyncTriggerResult> {
+  if (appState.syncing) {
+    return { ok: true, ingested: 0, dirty_months: appState.dirtyMonths }
+  }
   appState.syncing = true
   try {
     const adapter = getActiveAdapter()
-    const res = await adapter.triggerSync({ scan: true, push: false, pull: false })
+    const res = await adapter.triggerSync({ scan: true, push: true, pull: true })
     appState.lastUpdatedMS = Date.now()
+    if (res.last_synced_ms && res.last_synced_ms > 0) {
+      appState.lastSyncedMS = res.last_synced_ms
+      appState.syncStatus = 'ok'
+      appState.lastSyncError = ''
+    }
+    appState.dirtyMonths = res.dirty_months ?? 0
     appState.devices = await adapter.getDevices(appState.includeEst)
     appState.refreshVersion++
-    return res.ingested ?? 0
+    return res
   } finally {
     appState.syncing = false
   }

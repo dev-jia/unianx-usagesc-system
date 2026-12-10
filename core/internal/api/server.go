@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -20,9 +21,11 @@ import (
 
 	"github.com/unianx/usagesc/core/internal/collector"
 	"github.com/unianx/usagesc/core/internal/config"
+	"github.com/unianx/usagesc/core/internal/crypto"
 	"github.com/unianx/usagesc/core/internal/model"
 	"github.com/unianx/usagesc/core/internal/pricing"
 	"github.com/unianx/usagesc/core/internal/store"
+	syncpkg "github.com/unianx/usagesc/core/internal/sync"
 )
 
 const Version = "0.1.0"
@@ -38,18 +41,44 @@ type Server struct {
 	mu      sync.RWMutex
 	cfg     *config.Config
 	secrets map[string]string
+
+	syncMu         sync.Mutex
+	syncing        bool
+	lastSyncedMS   int64
+	lastSyncStatus string
+	lastSyncError  string
+	storageFactory func(model.SyncConfig, syncpkg.Secrets) (syncpkg.SyncStorage, error)
 }
 
 func NewServer(dataDir string, st *store.Store, cfg *config.Config, col *collector.Manager, token string) *Server {
+	secrets, err := config.LoadSecrets(dataDir)
+	if err != nil || secrets == nil {
+		secrets = make(map[string]string)
+	}
+	var lastSynced int64
+	if st != nil {
+		lastSynced, _ = st.GetLastSyncedMS(context.Background())
+	}
+	initStatus := "disabled"
+	if cfg != nil && cfg.Sync.Provider != "" && cfg.Sync.Provider != "none" {
+		if lastSynced > 0 {
+			initStatus = "ok"
+		} else {
+			initStatus = "ready"
+		}
+	}
 	return &Server{
-		dataDir:   dataDir,
-		store:     st,
-		collector: col,
-		cfg:       cfg,
-		broker:    NewBroker(),
-		startedAt: time.Now(),
-		token:     token,
-		secrets:   make(map[string]string),
+		dataDir:        dataDir,
+		store:          st,
+		collector:      col,
+		cfg:            cfg,
+		broker:         NewBroker(),
+		startedAt:      time.Now(),
+		token:          token,
+		secrets:        secrets,
+		lastSyncedMS:   lastSynced,
+		lastSyncStatus: initStatus,
+		storageFactory: syncpkg.NewStorage,
 	}
 }
 
@@ -78,6 +107,8 @@ func (s *Server) Router() http.Handler {
 		pr.Put("/api/v1/pricing/overrides", s.handlePutPricingOverrides)
 		pr.Get("/api/v1/budgets", s.handleGetBudgets)
 		pr.Put("/api/v1/budgets", s.handlePutBudgets)
+		pr.Get("/api/v1/sync/status", s.handleGetSyncStatus)
+		pr.Post("/api/v1/sync/test", s.handleSyncTest)
 		pr.Post("/api/v1/sync/trigger", s.handleSyncTrigger)
 		pr.Get("/api/v1/sync/config", s.handleGetSyncConfig)
 		pr.Put("/api/v1/sync/config", s.handlePutSyncConfig)
@@ -134,10 +165,14 @@ func (s *Server) handleTraySummary(w http.ResponseWriter, r *http.Request) {
 	if cur == "" {
 		cur = cfg.Currency
 	}
-	sum, err := s.store.GetTraySummary(r.Context(), cur, cfg.CNYRate, cfg.Sync.Provider, 0)
+	_, lastSynced, syncStatus, _ := s.getSyncSnapshot()
+	sum, err := s.store.GetTraySummary(r.Context(), cur, cfg.CNYRate, cfg.Sync.Provider, lastSynced)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
 		return
+	}
+	if syncStatus != "" {
+		sum.SyncStatus = syncStatus
 	}
 	writeJSON(w, http.StatusOK, sum)
 }
@@ -369,32 +404,267 @@ func (s *Server) handlePutBudgets(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) handleSyncTrigger(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Scan bool `json:"scan"`
-		Push bool `json:"push"`
-		Pull bool `json:"pull"`
+func (s *Server) currentSecrets() syncpkg.Secrets {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	tok := s.secrets["sync_token"]
+	if tok == "" {
+		tok = strings.TrimSpace(os.Getenv("USAGESC_SYNC_TOKEN"))
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	ingested, alerts, err := s.collector.ScanAll(r.Context())
-	s.broker.Publish("scan_completed", map[string]any{"ingested": ingested})
-	if ingested > 0 {
-		s.broker.Publish("tray_dirty", map[string]any{"ingested": ingested})
+	usr := s.secrets["sync_username"]
+	if usr == "" {
+		usr = strings.TrimSpace(os.Getenv("USAGESC_SYNC_USERNAME"))
 	}
-	for _, al := range alerts {
-		s.broker.Publish("budget_alert", al)
+	pass := s.secrets["e2ee_passphrase"]
+	if pass == "" {
+		pass = os.Getenv("USAGESC_E2EE_PASS")
 	}
+	return syncpkg.Secrets{
+		Token:          tok,
+		Username:       usr,
+		E2EEPassphrase: pass,
+	}
+}
+
+func (s *Server) getSyncSnapshot() (syncing bool, lastSyncedMS int64, status, lastErr string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	status = s.lastSyncStatus
+	if s.syncing {
+		status = "syncing"
+	} else if s.cfg.Sync.Provider == "" || s.cfg.Sync.Provider == "none" {
+		status = "disabled"
+	} else if status == "" || status == "disabled" {
+		if s.lastSyncedMS > 0 {
+			status = "ok"
+		} else {
+			status = "ready"
+		}
+	}
+	return s.syncing, s.lastSyncedMS, status, s.lastSyncError
+}
+
+func (s *Server) runRemoteSync(ctx context.Context, push, pull, force bool) (syncpkg.Report, error) {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+
+	s.mu.Lock()
+	cfgCopy := *s.cfg
+	s.syncing = true
+	factory := s.storageFactory
+	s.mu.Unlock()
+	sec := s.currentSecrets()
+
+	s.broker.Publish("sync_state", map[string]any{
+		"status":   "syncing",
+		"syncing":  true,
+		"provider": cfgCopy.Sync.Provider,
+	})
+
+	finish := func(rep syncpkg.Report, err error) (syncpkg.Report, error) {
+		s.mu.Lock()
+		s.syncing = false
+		if err != nil {
+			s.lastSyncStatus = "error"
+			s.lastSyncError = err.Error()
+		} else {
+			s.lastSyncStatus = "ok"
+			s.lastSyncError = ""
+			if rep.SyncedAtMS > 0 {
+				s.lastSyncedMS = rep.SyncedAtMS
+			}
+		}
+		lastSynced := s.lastSyncedMS
+		status := s.lastSyncStatus
+		errText := s.lastSyncError
+		s.mu.Unlock()
+
+		if err != nil {
+			s.broker.Publish("sync_state", map[string]any{
+				"status":         "error",
+				"syncing":        false,
+				"provider":       cfgCopy.Sync.Provider,
+				"last_synced_ms": lastSynced,
+				"last_error":     errText,
+			})
+			s.broker.Publish("sync_error", map[string]any{
+				"provider": cfgCopy.Sync.Provider,
+				"message":  errText,
+			})
+		} else {
+			s.broker.Publish("sync_state", map[string]any{
+				"status":         status,
+				"syncing":        false,
+				"provider":       cfgCopy.Sync.Provider,
+				"last_synced_ms": lastSynced,
+				"pushed_shards":  rep.PushedShards,
+				"pushed_events":  rep.PushedEvents,
+				"pulled_events":  rep.PulledEvents,
+			})
+			s.broker.Publish("tray_dirty", map[string]any{"pulled_events": rep.PulledEvents})
+		}
+		return rep, err
+	}
+
+	if factory == nil {
+		factory = syncpkg.NewStorage
+	}
+	st, err := factory(cfgCopy.Sync, sec)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "scan_error", err.Error())
-		return
+		return finish(syncpkg.Report{}, err)
 	}
+	eng := &syncpkg.Engine{
+		Store:   s.store,
+		Config:  &cfgCopy,
+		Storage: st,
+		Secrets: sec,
+	}
+	rep, err := eng.Sync(ctx, syncpkg.Options{
+		Push:        push,
+		Pull:        pull,
+		ForceRepush: force,
+	})
+	return finish(rep, err)
+}
+
+func writeSyncError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, syncpkg.ErrAuthFailed):
+		writeError(w, http.StatusUnauthorized, "sync_auth_failed", err.Error())
+	case errors.Is(err, crypto.ErrWrongPassphrase), errors.Is(err, syncpkg.ErrMissingPassphrase):
+		writeError(w, http.StatusBadRequest, "e2ee_passphrase_error", err.Error())
+	case errors.Is(err, syncpkg.ErrNotConfigured):
+		writeError(w, http.StatusBadRequest, "sync_not_configured", err.Error())
+	default:
+		writeError(w, http.StatusBadGateway, "sync_error", err.Error())
+	}
+}
+
+func (s *Server) handleGetSyncStatus(w http.ResponseWriter, r *http.Request) {
+	cfg := s.getCfg()
+	syncing, lastSynced, status, lastErr := s.getSyncSnapshot()
 	dirty, _ := s.store.DirtyMonthsCount(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":           true,
-		"ingested":     ingested,
-		"dirty_months": dirty,
-		"sync_note":    "remote sync adapters scheduled for Phase 4",
+		"provider":       cfg.Sync.Provider,
+		"e2ee_enabled":   cfg.Sync.E2EEEnabled,
+		"status":         status,
+		"syncing":        syncing,
+		"last_synced_ms": lastSynced,
+		"last_error":     lastErr,
+		"dirty_months":   dirty,
 	})
+}
+
+func (s *Server) handleSyncTest(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Config  *model.SyncConfig `json:"config"`
+		Secrets map[string]string `json:"secrets"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+
+	cfg := *s.getCfg()
+	syncCfg := cfg.Sync
+	if body.Config != nil {
+		syncCfg = *body.Config
+	}
+	sec := s.currentSecrets()
+	if body.Secrets != nil {
+		if v := strings.TrimSpace(body.Secrets["sync_token"]); v != "" {
+			sec.Token = v
+		}
+		if v := strings.TrimSpace(body.Secrets["sync_username"]); v != "" {
+			sec.Username = v
+		}
+		if v := body.Secrets["e2ee_passphrase"]; v != "" {
+			sec.E2EEPassphrase = v
+		}
+	}
+
+	factory := s.storageFactory
+	if factory == nil {
+		factory = syncpkg.NewStorage
+	}
+	storage, err := factory(syncCfg, sec)
+	if err != nil {
+		writeSyncError(w, err)
+		return
+	}
+	started := time.Now()
+	if err := storage.TestConnection(r.Context()); err != nil {
+		writeSyncError(w, err)
+		return
+	}
+	devs, err := storage.ListDevices(r.Context())
+	if err != nil {
+		writeSyncError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"provider":   storage.Name(),
+		"devices":    len(devs),
+		"latency_ms": time.Since(started).Milliseconds(),
+	})
+}
+
+func (s *Server) handleSyncTrigger(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Scan  *bool `json:"scan"`
+		Push  bool  `json:"push"`
+		Pull  bool  `json:"pull"`
+		Force bool  `json:"force"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+
+	runScan := true
+	if body.Scan != nil {
+		runScan = *body.Scan
+	}
+
+	var ingested int
+	if runScan {
+		var alerts []model.BudgetAlert
+		var err error
+		ingested, alerts, err = s.collector.ScanAll(r.Context())
+		s.broker.Publish("scan_completed", map[string]any{"ingested": ingested})
+		if ingested > 0 {
+			s.broker.Publish("tray_dirty", map[string]any{"ingested": ingested})
+		}
+		for _, al := range alerts {
+			s.broker.Publish("budget_alert", al)
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "scan_error", err.Error())
+			return
+		}
+	}
+
+	resp := map[string]any{
+		"ok":       true,
+		"ingested": ingested,
+	}
+
+	cfg := s.getCfg()
+	if (body.Push || body.Pull) && cfg.Sync.Provider != "" && cfg.Sync.Provider != "none" {
+		rep, err := s.runRemoteSync(r.Context(), body.Push, body.Pull, body.Force)
+		if err != nil {
+			writeSyncError(w, err)
+			return
+		}
+		resp["provider"] = rep.Provider
+		resp["pushed_shards"] = rep.PushedShards
+		resp["pushed_events"] = rep.PushedEvents
+		resp["pulled_devices"] = rep.PulledDevices
+		resp["pulled_shards"] = rep.PulledShards
+		resp["pulled_events"] = rep.PulledEvents
+		resp["skipped_shards"] = rep.SkippedShards
+		resp["deleted_stale"] = rep.DeletedStale
+		resp["last_synced_ms"] = rep.SyncedAtMS
+	}
+
+	dirty, _ := s.store.DirtyMonthsCount(r.Context())
+	resp["dirty_months"] = dirty
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleGetSyncConfig(w http.ResponseWriter, r *http.Request) {
@@ -407,10 +677,34 @@ func (s *Server) handlePutSyncConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	if sc.Provider == "" {
+		sc.Provider = "none"
+	}
+	if sc.Branch == "" {
+		sc.Branch = "main"
+	}
+	if sc.SyncIntervalMin <= 0 {
+		sc.SyncIntervalMin = 15
+	}
 	s.mu.Lock()
+	prevE2EE := s.cfg.Sync.E2EEEnabled
+	if sc.KeyCheck == "" {
+		sc.KeyCheck = s.cfg.Sync.KeyCheck
+	}
 	s.cfg.Sync = sc
+	s.cfg.SyncIntervalMin = sc.SyncIntervalMin
+	if sc.Provider == "none" {
+		s.lastSyncStatus = "disabled"
+		s.lastSyncError = ""
+	} else if s.lastSyncStatus == "disabled" {
+		s.lastSyncStatus = "ready"
+	}
 	cfgCopy := *s.cfg
 	s.mu.Unlock()
+
+	if prevE2EE != sc.E2EEEnabled {
+		_, _ = s.store.MarkAllLocalMonthsDirty(r.Context(), cfgCopy.DeviceID)
+	}
 	if err := config.Save(s.dataDir, &cfgCopy); err != nil {
 		writeError(w, http.StatusInternalServerError, "save_error", err.Error())
 		return
@@ -425,6 +719,7 @@ func (s *Server) handleHydrateSecrets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
+	prevPass := s.secrets["e2ee_passphrase"]
 	for k, v := range body {
 		if v == "" {
 			delete(s.secrets, k)
@@ -432,7 +727,14 @@ func (s *Server) handleHydrateSecrets(w http.ResponseWriter, r *http.Request) {
 			s.secrets[k] = v
 		}
 	}
+	newPass := s.secrets["e2ee_passphrase"]
+	e2eeOn := s.cfg.Sync.E2EEEnabled
+	deviceID := s.cfg.DeviceID
 	s.mu.Unlock()
+
+	if e2eeOn && newPass != "" && newPass != prevPass {
+		_, _ = s.store.MarkAllLocalMonthsDirty(r.Context(), deviceID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "keys": len(body)})
 }
 
@@ -514,6 +816,7 @@ func RunDaemon(ctx context.Context, dataDir string, st *store.Store, cfg *config
 	go func() {
 		ticker := time.NewTicker(poll)
 		defer ticker.Stop()
+		lastAutoSync := time.Now()
 		for {
 			select {
 			case <-runCtx.Done():
@@ -526,6 +829,23 @@ func RunDaemon(ctx context.Context, dataDir string, st *store.Store, cfg *config
 				}
 				for _, al := range alerts {
 					srv.broker.Publish("budget_alert", al)
+				}
+
+				curCfg := srv.getCfg()
+				if curCfg.Sync.Provider != "" && curCfg.Sync.Provider != "none" {
+					syncEvery := time.Duration(curCfg.Sync.SyncIntervalMin) * time.Minute
+					if syncEvery <= 0 {
+						syncEvery = 15 * time.Minute
+					}
+					dirtyCnt, _ := st.DirtyMonthsCount(runCtx)
+					if dirtyCnt > 0 && time.Since(lastAutoSync) >= 2*time.Minute || time.Since(lastAutoSync) >= syncEvery {
+						lastAutoSync = time.Now()
+						pushNeeded := dirtyCnt > 0
+						pullNeeded := true
+						go func(p, l bool) {
+							_, _ = srv.runRemoteSync(runCtx, p, l, false)
+						}(pushNeeded, pullNeeded)
+					}
 				}
 			}
 		}

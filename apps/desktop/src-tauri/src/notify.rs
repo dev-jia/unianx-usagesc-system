@@ -101,7 +101,7 @@ pub fn spawn_sse_and_poll_loop(app: AppHandle) {
                         buf.push_str(&String::from_utf8_lossy(&bytes));
                         for (ev, raw_data) in parse_sse_frames(&mut buf) {
                             match ev.as_str() {
-                                "tray_dirty" | "scan_completed" => {
+                                "tray_dirty" | "scan_completed" | "sync_state" => {
                                     tray::refresh_tray_summary(&app).await;
                                 }
                                 "budget_alert" => {
@@ -117,11 +117,16 @@ pub fn spawn_sse_and_poll_loop(app: AppHandle) {
                                     }
                                 }
                                 "sync_error" => {
+                                    tray::refresh_tray_summary(&app).await;
+                                    let body = serde_json::from_str::<Value>(&raw_data)
+                                        .ok()
+                                        .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(|s| s.to_string()))
+                                        .unwrap_or_else(|| raw_data.clone());
                                     let _ = app
                                         .notification()
                                         .builder()
                                         .title("usagesc · Sync warning")
-                                        .body(raw_data)
+                                        .body(body)
                                         .show();
                                 }
                                 _ => {}

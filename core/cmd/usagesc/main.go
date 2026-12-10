@@ -27,6 +27,7 @@ import (
 	"github.com/unianx/usagesc/core/internal/model"
 	"github.com/unianx/usagesc/core/internal/pricing"
 	"github.com/unianx/usagesc/core/internal/store"
+	syncpkg "github.com/unianx/usagesc/core/internal/sync"
 )
 
 type appRuntime struct {
@@ -547,42 +548,123 @@ func main() {
 	pricingCmd.AddCommand(pricingUpdateCmd, pricingListCmd)
 	rootCmd.AddCommand(pricingCmd)
 
-	// 9. sync (Phase 1 scans & reports dirty shards; remote storage adapters land in Phase 4)
-	var syncScanOnly bool
+	// 9. sync
+	var (
+		syncScanOnly bool
+		syncPushOnly bool
+		syncPullOnly bool
+		syncDryRun   bool
+		syncTestOnly bool
+		syncForce    bool
+	)
 	syncCmd := &cobra.Command{
 		Use:   "sync",
-		Short: "Scan local logs and synchronize device shards",
+		Short: "Scan local logs and synchronize encrypted device shards",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
-			rt, err := openRuntime(ctx, flagDataDir, true)
+			runLocalScan := syncScanOnly || (!syncPushOnly && !syncPullOnly && !syncTestOnly)
+			rt, err := openRuntime(ctx, flagDataDir, runLocalScan)
 			if err != nil {
 				return err
 			}
 			defer rt.close()
+
 			dirty, _ := rt.store.DirtyMonthsCount(ctx)
-			if flagJSON {
-				printJSON(map[string]any{
-					"scanned":      true,
-					"dirty_months": dirty,
-					"provider":     rt.cfg.Sync.Provider,
-					"scan_only":    syncScanOnly,
-				})
+			if syncScanOnly || rt.cfg.Sync.Provider == "" || rt.cfg.Sync.Provider == "none" {
+				if flagJSON {
+					printJSON(map[string]any{
+						"scanned":      runLocalScan,
+						"dirty_months": dirty,
+						"provider":     rt.cfg.Sync.Provider,
+						"scan_only":    syncScanOnly,
+					})
+					return nil
+				}
+				fmt.Printf("Local incremental scan complete (dirty shards: %d, sync provider: %s)\n", dirty, rt.cfg.Sync.Provider)
+				if !syncScanOnly && (rt.cfg.Sync.Provider == "" || rt.cfg.Sync.Provider == "none") {
+					fmt.Println("Remote sync provider is disabled (sync.provider=none). Set via `usagesc config set sync.provider <webdav|github|gitea>`.")
+				}
 				return nil
 			}
-			fmt.Printf("Local incremental scan complete (dirty shards: %d, sync provider: %s)\n", dirty, rt.cfg.Sync.Provider)
-			if !syncScanOnly && rt.cfg.Sync.Provider == "none" {
-				fmt.Println("Remote sync provider is not configured (provider=none). WebDAV / GitHub / Gitea sync adapters are scheduled in Phase 4.")
+
+			secMap, err := config.LoadSecrets(rt.dataDir)
+			if err != nil {
+				return err
 			}
+			sec := syncpkg.Secrets{
+				Token:          secMap["sync_token"],
+				Username:       secMap["sync_username"],
+				E2EEPassphrase: secMap["e2ee_passphrase"],
+			}
+			storage, err := syncpkg.NewStorage(rt.cfg.Sync, sec)
+			if err != nil {
+				return err
+			}
+
+			if syncTestOnly {
+				started := time.Now()
+				if err := storage.TestConnection(ctx); err != nil {
+					return err
+				}
+				devs, err := storage.ListDevices(ctx)
+				if err != nil {
+					return err
+				}
+				if flagJSON {
+					printJSON(map[string]any{
+						"ok":         true,
+						"provider":   storage.Name(),
+						"devices":    len(devs),
+						"latency_ms": time.Since(started).Milliseconds(),
+					})
+					return nil
+				}
+				fmt.Printf("Sync test succeeded (%s): %d remote device(s), %d ms\n",
+					storage.Name(), len(devs), time.Since(started).Milliseconds())
+				return nil
+			}
+
+			doPush := syncPushOnly || !syncPullOnly
+			doPull := syncPullOnly || !syncPushOnly
+			eng := &syncpkg.Engine{
+				Store:   rt.store,
+				Config:  rt.cfg,
+				Storage: storage,
+				Secrets: sec,
+			}
+			rep, err := eng.Sync(ctx, syncpkg.Options{
+				Push:        doPush,
+				Pull:        doPull,
+				DryRun:      syncDryRun,
+				ForceRepush: syncForce,
+			})
+			if err != nil {
+				return err
+			}
+			if flagJSON {
+				printJSON(rep)
+				return nil
+			}
+			fmt.Printf("Sync complete (%s · e2ee=%v · dry_run=%v · %d ms): pushed %d shard(s) (%d events, %d stale deleted), pulled %d shard(s) (%d events) across %d device(s), skipped %d cached.\n",
+				rep.Provider, rep.E2EEEnabled, rep.DryRun, rep.DurationMS,
+				rep.PushedShards, rep.PushedEvents, rep.DeletedStale,
+				rep.PulledShards, rep.PulledEvents, rep.PulledDevices, rep.SkippedShards)
 			return nil
 		},
 	}
 	syncCmd.Flags().BoolVar(&syncScanOnly, "scan-only", false, "Only run local incremental scan")
+	syncCmd.Flags().BoolVar(&syncPushOnly, "push", false, "Push local dirty shards to remote storage")
+	syncCmd.Flags().BoolVar(&syncPullOnly, "pull", false, "Pull remote device shards")
+	syncCmd.Flags().BoolVar(&syncDryRun, "dry-run", false, "Inspect pending push/pull changes without modifying data")
+	syncCmd.Flags().BoolVar(&syncTestOnly, "test", false, "Test remote sync connection only")
+	syncCmd.Flags().BoolVar(&syncForce, "force", false, "Force re-upload of all local month shards")
 	rootCmd.AddCommand(syncCmd)
 
 	// 10. doctor
+	var doctorCheckSync bool
 	doctorCmd := &cobra.Command{
 		Use:   "doctor",
-		Short: "Diagnose local AI tool log paths, SQLite store, and pricing snapshot",
+		Short: "Diagnose local AI tool log paths, SQLite store, pricing snapshot, and sync configuration",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 			rt, err := openRuntime(ctx, flagDataDir, true)
@@ -593,6 +675,36 @@ func main() {
 			statuses := rt.collector.Statuses()
 			totalEvents, _ := rt.store.TotalEventCount(ctx)
 			rates, _ := rt.store.ListPricingRates(ctx)
+			dirtyMonths, _ := rt.store.DirtyMonthsCount(ctx)
+			lastSynced, _ := rt.store.GetLastSyncedMS(ctx)
+			secMap, _ := config.LoadSecrets(rt.dataDir)
+
+			syncDiag := map[string]any{
+				"provider":          rt.cfg.Sync.Provider,
+				"e2ee_enabled":      rt.cfg.Sync.E2EEEnabled,
+				"dirty_months":      dirtyMonths,
+				"last_synced_ms":    lastSynced,
+				"has_token":         secMap["sync_token"] != "",
+				"has_username":      secMap["sync_username"] != "",
+				"has_e2ee_pass":     secMap["e2ee_passphrase"] != "",
+			}
+			if doctorCheckSync && rt.cfg.Sync.Provider != "" && rt.cfg.Sync.Provider != "none" {
+				storage, sErr := syncpkg.NewStorage(rt.cfg.Sync, syncpkg.Secrets{
+					Token:          secMap["sync_token"],
+					Username:       secMap["sync_username"],
+					E2EEPassphrase: secMap["e2ee_passphrase"],
+				})
+				if sErr != nil {
+					syncDiag["connection_ok"] = false
+					syncDiag["connection_error"] = sErr.Error()
+				} else if tErr := storage.TestConnection(ctx); tErr != nil {
+					syncDiag["connection_ok"] = false
+					syncDiag["connection_error"] = tErr.Error()
+				} else {
+					syncDiag["connection_ok"] = true
+				}
+			}
+
 			if flagJSON {
 				printJSON(map[string]any{
 					"data_dir":     rt.dataDir,
@@ -600,6 +712,7 @@ func main() {
 					"device_name":  rt.cfg.DeviceName,
 					"total_events": totalEvents,
 					"pricing_cnt":  len(rates),
+					"sync":         syncDiag,
 					"collectors":   statuses,
 				})
 				return nil
@@ -608,7 +721,19 @@ func main() {
 			fmt.Printf("  Data Dir:     %s\n", rt.dataDir)
 			fmt.Printf("  Device:       %s (%s)\n", rt.cfg.DeviceName, rt.cfg.DeviceID)
 			fmt.Printf("  DB Events:    %d\n", totalEvents)
-			fmt.Printf("  Pricing Rows: %d\n\n", len(rates))
+			fmt.Printf("  Pricing Rows: %d\n", len(rates))
+			fmt.Printf("  Sync:         provider=%s, e2ee=%v, dirty=%d, token=%v\n\n",
+				rt.cfg.Sync.Provider, rt.cfg.Sync.E2EEEnabled, dirtyMonths, secMap["sync_token"] != "")
+			if doctorCheckSync {
+				if ok, has := syncDiag["connection_ok"].(bool); has {
+					if ok {
+						fmt.Println("  Sync Probe:   OK")
+					} else {
+						fmt.Printf("  Sync Probe:   FAILED (%v)\n", syncDiag["connection_error"])
+					}
+					fmt.Println()
+				}
+			}
 			tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 			fmt.Fprintln(tw, "COLLECTOR\tENABLED\tESTIMATION\tFILES\tLAST_MS\tERROR")
 			for _, st := range statuses {
@@ -622,6 +747,7 @@ func main() {
 			return tw.Flush()
 		},
 	}
+	doctorCmd.Flags().BoolVar(&doctorCheckSync, "check-sync", false, "Test remote sync connectivity")
 	rootCmd.AddCommand(doctorCmd)
 
 	// 11. config
@@ -675,6 +801,39 @@ func main() {
 					return err
 				}
 				fmt.Printf("%s = %s\n", args[0], args[1])
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "set-secret <sync_token|sync_username|e2ee_passphrase> <value>",
+			Args:  cobra.ExactArgs(2),
+			Short: "Store headless sync secret in 0600 secrets.json",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				dir, err := config.ResolveDataDir(flagDataDir)
+				if err != nil {
+					return err
+				}
+				if err := config.SetSecretFile(dir, args[0], args[1]); err != nil {
+					return err
+				}
+				fmt.Printf("Stored %s in %s (0600). Prefer USAGESC_SYNC_TOKEN / USAGESC_E2EE_PASS env vars in CI.\n",
+					args[0], filepath.Join(dir, config.SecretsFileName))
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "clear-secret <sync_token|sync_username|e2ee_passphrase>",
+			Args:  cobra.ExactArgs(1),
+			Short: "Remove headless sync secret from secrets.json",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				dir, err := config.ResolveDataDir(flagDataDir)
+				if err != nil {
+					return err
+				}
+				if err := config.SetSecretFile(dir, args[0], ""); err != nil {
+					return err
+				}
+				fmt.Printf("Cleared %s\n", args[0])
 				return nil
 			},
 		},

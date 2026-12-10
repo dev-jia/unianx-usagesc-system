@@ -96,11 +96,11 @@ node -v; pnpm -v; go version; rustc --version; cargo --version
 
 **交付目标**：打通多台桌面端与无头 CLI 之间的跨设备零冲突同步与可选端到端加密闭环。
 
-- [ ] 实现按设备分片目录导出/导入器（`devices/<device_id>/meta.json`、`index.json`、`shards/*.jsonl.gz`）。
-- [ ] 实现 **WebDAV** 适配器（坚果云限流退避 / Nextcloud / Alist）与 **GitHub / Gitea** 私有仓库适配器（Git Data API 单 Commit 批量提交）。
-- [ ] 实现 `USAGSC01` E2EE 二进制信封（`PBKDF2-SHA256` 600k + `AES-256-GCM`）、`meta.json` 的 `key_check` 快速校验、AAD 防篡改验证与明文↔密文历史重加密切换。
-- [ ] 打通 Go `/api/v1/sync/*`、`/api/v1/secrets/hydrate`、CLI `usagesc sync`（`--push`/`--pull`/`--scan-only`）与桌面端「设置 -> 同步与 E2EE」及 OS Keychain 凭据持久化闭环。
-- [ ] **阶段验证**：两台设备互相 Push/Pull 并发无冲突测试、WebDAV 限流重试与 GitHub/Gitea 单 Commit 提交验证、E2EE 开启/关闭/改密及错口令即时拦截测试。
+- [x] 实现按设备分片目录导出/导入器（`devices/<device_id>/meta.json`、`index.json`、`shards/*.jsonl.gz`）。
+- [x] 实现 **WebDAV** 适配器（坚果云限流退避 / Nextcloud / Alist）与 **GitHub / Gitea** 私有仓库适配器（Git Data API 单 Commit 批量提交）。
+- [x] 实现 `USAGSC01` E2EE 二进制信封（`PBKDF2-SHA256` 600k + `AES-256-GCM`）、`meta.json` 的 `key_check` 快速校验、AAD 防篡改验证与明文↔密文历史重加密切换。
+- [x] 打通 Go `/api/v1/sync/*`（含 `/sync/status`、`/sync/test`、`/sync/trigger`）、`/api/v1/secrets/hydrate`、15 分钟后台自动同步、CLI `usagesc sync`（`--push`/`--pull`/`--scan-only`/`--dry-run`/`--test`/`--force`）与桌面端「设置 -> 同步与 E2EE」及 OS Keychain 凭据持久化闭环。
+- [x] **阶段验证**：两台设备互相 Push/Pull 并发无冲突测试、WebDAV 限流重试与 GitHub/Gitea 单 Commit 提交验证、E2EE 开启/关闭/改密及错口令即时拦截测试全部通过。
 
 ---
 

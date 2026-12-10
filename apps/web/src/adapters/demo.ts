@@ -18,6 +18,8 @@ import type {
   SessionSummary,
   SSEEventPayload,
   SyncConfig,
+  SyncStatusResponse,
+  SyncTestResult,
   SyncTriggerResult,
   TimeseriesPoint,
   TimeseriesQuery,
@@ -720,6 +722,26 @@ export class DemoAdapter implements DataAdapter {
 
   async putSyncConfig(cfg: SyncConfig): Promise<void> {
     this.seed.syncConfig = { ...cfg }
+  }
+
+  async getSyncStatus(): Promise<SyncStatusResponse> {
+    return {
+      provider: this.seed.syncConfig.provider,
+      e2ee_enabled: this.seed.syncConfig.e2ee_enabled,
+      status: 'ok',
+      syncing: false,
+      last_synced_ms: Date.now() - 120_000,
+      dirty_months: 0,
+    }
+  }
+
+  async testSyncConnection(payload?: { config?: SyncConfig }): Promise<SyncTestResult> {
+    return {
+      ok: true,
+      provider: payload?.config?.provider ?? this.seed.syncConfig.provider,
+      devices: this.seed.devices.length,
+      latency_ms: 42,
+    }
   }
 
   async triggerSync(): Promise<SyncTriggerResult> {

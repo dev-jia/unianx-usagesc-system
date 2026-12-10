@@ -282,7 +282,33 @@ export interface SyncTriggerResult {
   ok: boolean
   ingested: number
   dirty_months: number
+  provider?: string
+  pushed_shards?: number
+  pushed_events?: number
+  pulled_devices?: number
+  pulled_shards?: number
+  pulled_events?: number
+  skipped_shards?: number
+  deleted_stale?: number
+  last_synced_ms?: number
   sync_note?: string
+}
+
+export interface SyncStatusResponse {
+  provider: 'none' | 'webdav' | 'github' | 'gitea'
+  e2ee_enabled: boolean
+  status: string
+  syncing: boolean
+  last_synced_ms: number
+  last_error?: string
+  dirty_months: number
+}
+
+export interface SyncTestResult {
+  ok: boolean
+  provider: string
+  devices: number
+  latency_ms: number
 }
 
 export interface SSEEventPayload {

@@ -79,6 +79,10 @@ pub fn format_tray_lines(s: &TraySummary) -> (String, String, String) {
 
     let line3 = if s.sync_provider.is_empty() || s.sync_provider == "none" {
         "Sync: Local only".to_string()
+    } else if s.sync_status == "error" {
+        format!("Sync: Error ({})", s.sync_provider)
+    } else if s.sync_status == "syncing" {
+        format!("Sync: Syncing ({})", s.sync_provider)
     } else if s.last_synced_ms > 0 {
         format!("Sync: {} ({})", s.sync_status, s.sync_provider)
     } else {
@@ -162,7 +166,7 @@ pub fn init_tray(app: &AppHandle) -> Result<(), String> {
                         .http
                         .post(url)
                         .bearer_auth(&state.conn.token)
-                        .json(&serde_json::json!({ "scan": true, "push": false, "pull": false }))
+                        .json(&serde_json::json!({ "scan": true, "push": true, "pull": true }))
                         .send()
                         .await;
                     refresh_tray_summary(&app_handle).await;

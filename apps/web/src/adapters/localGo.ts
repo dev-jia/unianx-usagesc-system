@@ -14,6 +14,8 @@ import type {
   SessionsResponse,
   SSEEventPayload,
   SyncConfig,
+  SyncStatusResponse,
+  SyncTestResult,
   SyncTriggerResult,
   TimeseriesPoint,
   TimeseriesQuery,
@@ -344,7 +346,21 @@ export class LocalGoAdapter implements DataAdapter {
     })
   }
 
-  triggerSync(opts: { scan?: boolean; push?: boolean; pull?: boolean } = { scan: true }): Promise<SyncTriggerResult> {
+  getSyncStatus(): Promise<SyncStatusResponse> {
+    return this.request<SyncStatusResponse>('/api/v1/sync/status')
+  }
+
+  testSyncConnection(payload: {
+    config?: SyncConfig
+    secrets?: Record<string, string>
+  } = {}): Promise<SyncTestResult> {
+    return this.request<SyncTestResult>('/api/v1/sync/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  }
+
+  triggerSync(opts: { scan?: boolean; push?: boolean; pull?: boolean; force?: boolean } = { scan: true }): Promise<SyncTriggerResult> {
     return this.request<SyncTriggerResult>('/api/v1/sync/trigger', {
       method: 'POST',
       body: JSON.stringify(opts),

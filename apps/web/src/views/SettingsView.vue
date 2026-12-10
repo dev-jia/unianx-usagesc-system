@@ -11,6 +11,7 @@ import {
   pushToast,
   setDebugMode,
   switchToDemoMode,
+  triggerSyncNow,
 } from '@/composables/useAppState'
 import { useI18n } from '@/i18n'
 import type {
@@ -21,9 +22,9 @@ import type {
   PricingRate,
   SyncConfig,
 } from '@/types/api'
-import { toolLabel } from '@/utils/format'
+import { formatShortTime, toolLabel } from '@/utils/format'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const draftConn = reactive({
   baseUrl: appState.apiBase,
@@ -96,9 +97,10 @@ async function loadDesktopExtras() {
 async function loadAllSettings() {
   try {
     const adapter = getActiveAdapter()
-    const [cols, syncCfg, pricing, budgets] = await Promise.all([
+    const [cols, syncCfg, syncSt, pricing, budgets] = await Promise.all([
       adapter.getCollectorsStatus(),
       adapter.getSyncConfig(),
+      adapter.getSyncStatus(),
       adapter.getPricing(),
       adapter.getBudgets(),
     ])
@@ -118,6 +120,11 @@ async function loadAllSettings() {
       e2ee_enabled: Boolean(syncCfg.e2ee_enabled),
       insecure_tls: Boolean(syncCfg.insecure_tls),
     })
+    appState.syncStatus = syncSt.status
+    appState.syncing = syncSt.syncing
+    appState.lastSyncedMS = syncSt.last_synced_ms
+    appState.lastSyncError = syncSt.last_error ?? ''
+    appState.dirtyMonths = syncSt.dirty_months
     currencyDraft.value = pricing.currency
     cnyRateDraft.value = pricing.cny_rate
     rates.value = pricing.rates
@@ -200,29 +207,110 @@ async function onClearSecret(key: 'sync_token' | 'sync_username' | 'e2ee_passphr
   }
 }
 
+async function persistSyncChannelOnly() {
+  if (syncDraft.provider === 'github' && !syncDraft.endpoint.trim()) {
+    syncDraft.endpoint = 'https://api.github.com'
+  }
+  await getActiveAdapter().putSyncConfig({ ...syncDraft })
+  if (isDesktop) {
+    if (secretInputs.sync_token.trim()) {
+      await persistSecret('sync_token', secretInputs.sync_token.trim())
+      secretInputs.sync_token = ''
+    }
+    if (syncDraft.provider === 'webdav' && secretInputs.sync_username.trim()) {
+      await persistSecret('sync_username', secretInputs.sync_username.trim())
+      secretInputs.sync_username = ''
+    }
+    if (secretInputs.e2ee_passphrase.trim()) {
+      await persistSecret('e2ee_passphrase', secretInputs.e2ee_passphrase.trim())
+      secretInputs.e2ee_passphrase = ''
+    }
+    await loadDesktopExtras()
+  }
+}
+
 async function onSaveSyncChannel() {
   savingKey.value = 'sync'
   try {
-    if (syncDraft.provider === 'github' && !syncDraft.endpoint.trim()) {
-      syncDraft.endpoint = 'https://api.github.com'
-    }
-    await getActiveAdapter().putSyncConfig({ ...syncDraft })
-    if (isDesktop) {
-      if (secretInputs.sync_token.trim()) {
-        await persistSecret('sync_token', secretInputs.sync_token.trim())
-        secretInputs.sync_token = ''
-      }
-      if (syncDraft.provider === 'webdav' && secretInputs.sync_username.trim()) {
-        await persistSecret('sync_username', secretInputs.sync_username.trim())
-        secretInputs.sync_username = ''
-      }
-      await loadDesktopExtras()
-    }
+    await persistSyncChannelOnly()
+    await loadAllSettings()
     pushToast(t('settings.savedToast'), 'success')
   } catch (err) {
     pushToast(t('settings.errorToast', { msg: err instanceof Error ? err.message : 'failed' }), 'error')
   } finally {
     savingKey.value = ''
+  }
+}
+
+async function onTestSyncConnection() {
+  savingKey.value = 'sync:test'
+  try {
+    const draftCfg: SyncConfig = {
+      ...syncDraft,
+      endpoint:
+        syncDraft.provider === 'github' && !syncDraft.endpoint.trim()
+          ? 'https://api.github.com'
+          : syncDraft.endpoint,
+    }
+    const draftSecrets: Record<string, string> = {}
+    if (secretInputs.sync_token.trim()) draftSecrets.sync_token = secretInputs.sync_token.trim()
+    if (secretInputs.sync_username.trim()) draftSecrets.sync_username = secretInputs.sync_username.trim()
+    if (secretInputs.e2ee_passphrase.trim()) draftSecrets.e2ee_passphrase = secretInputs.e2ee_passphrase.trim()
+    const res = await getActiveAdapter().testSyncConnection({
+      config: draftCfg,
+      secrets: draftSecrets,
+    })
+    pushToast(
+      t('settings.syncTestOkToast', {
+        provider: res.provider,
+        devices: res.devices,
+        ms: res.latency_ms,
+      }),
+      'success',
+    )
+  } catch (err) {
+    pushToast(t('settings.errorToast', { msg: err instanceof Error ? err.message : 'failed' }), 'error')
+  } finally {
+    savingKey.value = ''
+  }
+}
+
+async function onSyncNowFromSettings() {
+  savingKey.value = 'sync:now'
+  try {
+    await persistSyncChannelOnly()
+    const res = await triggerSyncNow()
+    await loadAllSettings()
+    if (res.provider) {
+      pushToast(
+        t('settings.remoteSyncToast', {
+          pushed: res.pushed_shards ?? 0,
+          pulled: res.pulled_events ?? 0,
+        }),
+        'success',
+      )
+    } else {
+      pushToast(t('settings.syncedToast', { n: res.ingested ?? 0 }), 'success')
+    }
+  } catch (err) {
+    pushToast(t('settings.errorToast', { msg: err instanceof Error ? err.message : 'failed' }), 'error')
+  } finally {
+    savingKey.value = ''
+  }
+}
+
+function syncStatusLabelText(status: string): string {
+  switch (status) {
+    case 'ok':
+      return t('settings.syncStatusOk')
+    case 'syncing':
+      return t('settings.syncStatusSyncing')
+    case 'error':
+      return t('settings.syncStatusError')
+    case 'ready':
+      return t('settings.syncStatusReady')
+    default:
+      return t('settings.syncStatusDisabled')
   }
 }
 
@@ -770,11 +858,53 @@ async function onTestConnect() {
         </div>
       </div>
 
-      <div class="flex justify-end pt-1">
-        <button type="button" class="ds-btn ds-btn-primary" :disabled="savingKey === 'sync'" @click="onSaveSyncChannel">
-          {{ t('settings.saveSync') }}
-        </button>
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-1" style="border-top: 1px solid var(--ds-gray-400)">
+        <div class="flex flex-wrap items-center gap-2 text-[11px]" style="color: var(--ds-gray-900)">
+          <span class="ds-badge">
+            {{ t('settings.syncStatusLabel') }}: {{ syncStatusLabelText(appState.syncStatus) }}
+          </span>
+          <span class="font-mono-num">
+            {{ t('settings.syncDirtyShards', { n: appState.dirtyMonths }) }}
+          </span>
+          <span class="font-mono-num">
+            {{
+              appState.lastSyncedMS > 0
+                ? formatShortTime(appState.lastSyncedMS, locale)
+                : t('settings.syncNeverSynced')
+            }}
+          </span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            class="ds-btn"
+            :disabled="syncDraft.provider === 'none' || savingKey === 'sync:test'"
+            @click="onTestSyncConnection"
+          >
+            {{ t('settings.testSyncConnection') }}
+          </button>
+          <button
+            type="button"
+            class="ds-btn"
+            :disabled="syncDraft.provider === 'none' || savingKey === 'sync:now' || appState.syncing"
+            @click="onSyncNowFromSettings"
+          >
+            {{ t('settings.syncNowBtn') }}
+          </button>
+          <button type="button" class="ds-btn ds-btn-primary" :disabled="savingKey === 'sync'" @click="onSaveSyncChannel">
+            {{ t('settings.saveSync') }}
+          </button>
+        </div>
       </div>
+
+      <p
+        v-if="appState.lastSyncError"
+        class="text-[11px] font-mono-num m-0 allow-select"
+        style="color: var(--ds-status-amber)"
+      >
+        {{ appState.lastSyncError }}
+      </p>
     </section>
 
     <!-- 3. Independent End-to-End Encryption Card -->

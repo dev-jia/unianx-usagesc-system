@@ -3,12 +3,17 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +25,7 @@ import (
 	"github.com/unianx/usagesc/core/internal/model"
 	"github.com/unianx/usagesc/core/internal/pricing"
 	"github.com/unianx/usagesc/core/internal/store"
+	syncpkg "github.com/unianx/usagesc/core/internal/sync"
 )
 
 func TestAPISecurityAndEndpoints(t *testing.T) {
@@ -251,5 +257,144 @@ func TestPhase2DashboardAPIContract(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s %s failed (%d): %s", wCase.method, wCase.path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+type apiMockSyncStorage struct {
+	mu    sync.Mutex
+	files map[string][]byte
+}
+
+func (m *apiMockSyncStorage) Name() string { return "webdav" }
+func (m *apiMockSyncStorage) TestConnection(context.Context) error {
+	return nil
+}
+func (m *apiMockSyncStorage) ListDevices(context.Context) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	seen := map[string]struct{}{}
+	for p := range m.files {
+		if strings.HasPrefix(p, "devices/") {
+			if id, _, ok := strings.Cut(strings.TrimPrefix(p, "devices/"), "/"); ok && id != "" {
+				seen[id] = struct{}{}
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+func (m *apiMockSyncStorage) GetFile(_ context.Context, relPath, ifNoneMatch string) ([]byte, string, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.files[relPath]
+	if !ok {
+		return nil, "", false, syncpkg.ErrNotFound
+	}
+	sum := sha256.Sum256(b)
+	etag := hex.EncodeToString(sum[:8])
+	if ifNoneMatch != "" && ifNoneMatch == etag {
+		return nil, etag, true, nil
+	}
+	return append([]byte(nil), b...), etag, false, nil
+}
+func (m *apiMockSyncStorage) PutBatch(_ context.Context, _ string, files []syncpkg.BatchFile) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, f := range files {
+		if f.Delete {
+			delete(m.files, f.Path)
+			continue
+		}
+		m.files[f.Path] = append([]byte(nil), f.Content...)
+	}
+	return nil
+}
+
+func TestPhase4SyncAPIContract(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	cfg, err := config.Load(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(tmp, config.DBFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rates, _ := pricing.BuiltinRates()
+	_ = st.SeedPricingRates(ctx, rates)
+	_ = st.UpsertDevice(ctx, model.Device{DeviceID: cfg.DeviceID, DeviceName: cfg.DeviceName, IsLocal: true})
+
+	now := time.Now().UTC()
+	_, err = st.UpsertEvents(ctx, []model.UsageEvent{{
+		DeviceID: cfg.DeviceID, Tool: "claudecode", ExternalID: "api-sync-1",
+		TimestampMS: now.UnixMilli(), MonthKey: now.Format("2006-01"), DayKey: now.Local().Format("2006-01-02"),
+		SessionIDHash: "s-api", ProjectTag: "p-api", Model: "claude-sonnet-4-5", Provider: "anthropic",
+		InputTokens: 1000, OutputTokens: 200, ComputedCostUSD: 0.006,
+	}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := collector.NewManager(st, cfg, claudecode.New())
+	srv := NewServer(tmp, st, cfg, mgr, "phase4-token")
+	mockStore := &apiMockSyncStorage{files: map[string][]byte{}}
+	srv.storageFactory = func(sc model.SyncConfig, sec syncpkg.Secrets) (syncpkg.SyncStorage, error) {
+		if sec.Token != "secret-pass" {
+			return nil, syncpkg.ErrAuthFailed
+		}
+		return mockStore, nil
+	}
+	h := srv.Router()
+
+	doReq := func(method, path string, body []byte) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, bytes.NewReader(body))
+		r.Host = "127.0.0.1:18080"
+		r.Header.Set("Authorization", "Bearer phase4-token")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	// 1. Configure WebDAV sync + hydrate secrets.
+	if rec := doReq(http.MethodPut, "/api/v1/sync/config", []byte(`{"provider":"webdav","endpoint":"https://dav.example/dav","root_path":"usagesc","branch":"main","sync_interval_min":15,"e2ee_enabled":false}`)); rec.Code != http.StatusOK {
+		t.Fatalf("PUT sync/config failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/secrets/hydrate", []byte(`{"sync_token":"secret-pass","sync_username":"alice"}`)); rec.Code != http.StatusOK {
+		t.Fatalf("POST secrets/hydrate failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Test connection endpoint.
+	if rec := doReq(http.MethodPost, "/api/v1/sync/test", []byte(`{}`)); rec.Code != http.StatusOK {
+		t.Fatalf("POST sync/test failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Trigger push+pull sync.
+	rec := doReq(http.MethodPost, "/api/v1/sync/trigger", []byte(`{"scan":false,"push":true,"pull":true}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST sync/trigger failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var trig map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &trig); err != nil {
+		t.Fatal(err)
+	}
+	if int(trig["pushed_shards"].(float64)) != 1 || int(trig["dirty_months"].(float64)) != 0 {
+		t.Fatalf("unexpected sync trigger result: %v", trig)
+	}
+
+	// 4. Sync status & tray summary reflect synced state.
+	stRec := doReq(http.MethodGet, "/api/v1/sync/status", nil)
+	if stRec.Code != http.StatusOK {
+		t.Fatalf("GET sync/status failed: %d", stRec.Code)
+	}
+	var stBody map[string]any
+	_ = json.Unmarshal(stRec.Body.Bytes(), &stBody)
+	if stBody["status"] != "ok" || int64(stBody["last_synced_ms"].(float64)) <= 0 {
+		t.Fatalf("unexpected sync/status: %v", stBody)
 	}
 }

@@ -52,8 +52,18 @@ async function onSyncClick() {
     return
   }
   try {
-    const ingested = await triggerSyncNow()
-    pushToast(t('settings.syncedToast', { n: ingested }), 'success')
+    const res = await triggerSyncNow()
+    if (res.provider && ((res.pushed_shards ?? 0) > 0 || (res.pulled_events ?? 0) > 0)) {
+      pushToast(
+        t('settings.remoteSyncToast', {
+          pushed: res.pushed_shards ?? 0,
+          pulled: res.pulled_events ?? 0,
+        }),
+        'success',
+      )
+    } else {
+      pushToast(t('settings.syncedToast', { n: res.ingested ?? 0 }), 'success')
+    }
   } catch (err) {
     pushToast(t('settings.errorToast', { msg: err instanceof Error ? err.message : 'sync failed' }), 'error')
   }

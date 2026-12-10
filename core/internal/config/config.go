@@ -236,6 +236,22 @@ func (c *Config) GetValue(key string) (string, error) {
 		return c.Theme, nil
 	case "language":
 		return c.Language, nil
+	case "sync.provider":
+		return c.Sync.Provider, nil
+	case "sync.endpoint":
+		return c.Sync.Endpoint, nil
+	case "sync.repo":
+		return c.Sync.Repo, nil
+	case "sync.branch":
+		return c.Sync.Branch, nil
+	case "sync.root_path":
+		return c.Sync.RootPath, nil
+	case "sync.interval_min":
+		return strconv.Itoa(c.Sync.SyncIntervalMin), nil
+	case "sync.e2ee_enabled":
+		return strconv.FormatBool(c.Sync.E2EEEnabled), nil
+	case "sync.insecure_tls":
+		return strconv.FormatBool(c.Sync.InsecureTLS), nil
 	default:
 		if strings.HasPrefix(key, "collectors.") {
 			parts := strings.Split(key, ".")
@@ -304,6 +320,42 @@ func (c *Config) SetValue(key, val string) error {
 			return fmt.Errorf("language must be system|zh-CN|en-US")
 		}
 		c.Language = val
+	case "sync.provider":
+		p := strings.ToLower(val)
+		if p != "none" && p != "webdav" && p != "github" && p != "gitea" {
+			return fmt.Errorf("sync.provider must be none|webdav|github|gitea")
+		}
+		c.Sync.Provider = p
+	case "sync.endpoint":
+		c.Sync.Endpoint = val
+	case "sync.repo":
+		c.Sync.Repo = val
+	case "sync.branch":
+		if val == "" {
+			val = "main"
+		}
+		c.Sync.Branch = val
+	case "sync.root_path":
+		c.Sync.RootPath = strings.Trim(val, "/")
+	case "sync.interval_min":
+		n, err := strconv.Atoi(val)
+		if err != nil || n < 1 {
+			return fmt.Errorf("sync.interval_min must be >= 1")
+		}
+		c.SyncIntervalMin = n
+		c.Sync.SyncIntervalMin = n
+	case "sync.e2ee_enabled":
+		b, err := strconv.ParseBool(val)
+		if err != nil {
+			return fmt.Errorf("invalid bool %q", val)
+		}
+		c.Sync.E2EEEnabled = b
+	case "sync.insecure_tls":
+		b, err := strconv.ParseBool(val)
+		if err != nil {
+			return fmt.Errorf("invalid bool %q", val)
+		}
+		c.Sync.InsecureTLS = b
 	default:
 		if strings.HasPrefix(key, "collectors.") {
 			parts := strings.Split(key, ".")
