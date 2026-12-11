@@ -1,6 +1,7 @@
 export type CurrencyCode = 'USD' | 'CNY'
 export type PeriodPreset = 'today' | '7d' | '30d' | 'year' | 'all'
 export type NavTab = 'overview' | 'sessions' | 'models' | 'settings'
+export type { ColorPalette, ThemePreference } from '@/utils/themes'
 export type ThemeMode = 'light' | 'dark'
 export type LocaleCode = 'zh-CN' | 'en-US'
 
@@ -190,6 +191,7 @@ export interface TraySummary {
   today_cost_usd: number
   today_cost_display: number
   today_tokens: number
+  today_cache_hit_rate?: number
   currency: CurrencyCode
   has_estimated: boolean
   active_window?: WindowBlock

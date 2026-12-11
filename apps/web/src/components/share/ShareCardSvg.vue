@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from '@/i18n'
-import type { HeatmapDay } from '@/types/api'
+import type { ColorPalette, HeatmapDay } from '@/types/api'
+import { THEME_COLORS } from '@/utils/themes'
 
 export interface ShareTopModel {
   model: string
@@ -12,6 +13,7 @@ export interface ShareTopModel {
 const props = defineProps<{
   layout: 'landscape' | 'portrait'
   theme: 'light' | 'dark'
+  palette?: ColorPalette
   periodLabel: string
   dateRangeLabel: string
   deviceCount: number
@@ -32,33 +34,21 @@ const dims = computed(() =>
     : { width: 1200, height: 630 },
 )
 
-const palette = computed(() =>
-  props.theme === 'dark'
-    ? {
-        canvas: '#000000',
-        surface: '#0a0a0a',
-        border: 'rgba(255,255,255,0.16)',
-        divider: '#262626',
-        text: '#ededed',
-        muted: '#a1a1a1',
-        faint: '#666666',
-        accent: '#3291ff',
-        amber: '#f5a623',
-        heat: ['#161616', '#333333', '#5c5c5c', '#999999', '#ededed'],
-      }
-    : {
-        canvas: '#fafafa',
-        surface: '#ffffff',
-        border: 'rgba(0,0,0,0.09)',
-        divider: '#eaeaea',
-        text: '#171717',
-        muted: '#666666',
-        faint: '#8f8f8f',
-        accent: '#0070f3',
-        amber: '#d97706',
-        heat: ['#f2f2f2', '#d4d4d4', '#a3a3a3', '#525252', '#171717'],
-      },
-)
+const palette = computed(() => {
+  const c = THEME_COLORS[props.palette ?? 'vercel'][props.theme]
+  return {
+    canvas: c.canvas,
+    surface: c.surface,
+    border: c.borderSubtle,
+    divider: c.border,
+    text: c.textPrimary,
+    muted: c.textSecondary,
+    faint: c.textMuted,
+    accent: c.accent,
+    amber: c.amber,
+    heat: c.heat,
+  }
+})
 
 // Render last 12 weeks (84 days) as a clean 12 x 7 dot/tile matrix
 const miniGrid = computed(() => {
@@ -75,7 +65,7 @@ const miniGrid = computed(() => {
 })
 
 const fontSans = "'Geist', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', sans-serif"
-const fontMono = "'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+const fontMono = "'SF Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
 </script>
 
 <template>

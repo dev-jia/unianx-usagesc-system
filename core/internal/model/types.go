@@ -246,6 +246,7 @@ type TraySummary struct {
 	TodayCostUSD      float64      `json:"today_cost_usd"`
 	TodayCostDisplay  float64      `json:"today_cost_display"`
 	TodayTokens       int64        `json:"today_tokens"`
+	TodayCacheHitRate float64      `json:"today_cache_hit_rate"`
 	Currency          string       `json:"currency"`
 	HasEstimated      bool         `json:"has_estimated"`
 	ActiveWindow      *WindowBlock `json:"active_window,omitempty"`

@@ -12,7 +12,6 @@
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.2.5",
-    "@fontsource-variable/geist-mono": "^5.2.5",
     "lucide-vue-next": "^0.475.0",
     "vue": "^3.5.13"
   },
@@ -23,7 +22,7 @@
     "tailwindcss": "^4.1.0",
     "typescript": "^5.7.3",
     "vite": "^6.2.0",
-    "vue-tsc": "^2.2.8",
-    "vitest": "^3.0.9"
+    "vitest": "^3.0.9",
+    "vue-tsc": "^2.2.8"
   }
 }

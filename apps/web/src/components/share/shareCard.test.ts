@@ -57,4 +57,10 @@ describe('ShareCardSvg', () => {
     expect(portrait).toContain('91.1%')
     expect(portrait).not.toContain('includes ~est')
   })
+
+  it('applies custom color palette when palette prop is set', async () => {
+    const paper = await mountCard({ ...baseProps, layout: 'landscape', theme: 'light', palette: 'paper' })
+    expect(paper).toContain('fill="#f5f2eb"')
+    expect(paper).toContain('#c96442')
+  })
 })

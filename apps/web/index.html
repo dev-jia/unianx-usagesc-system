@@ -3,18 +3,25 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>usagesc</title>
+    <title>UsageSC</title>
     <script>
       ;(function () {
         try {
-          var saved = localStorage.getItem('usagesc_theme')
+          var savedTheme = localStorage.getItem('usagesc_theme')
           var theme =
-            saved === 'light' || saved === 'dark'
-              ? saved
+            savedTheme === 'light' || savedTheme === 'dark'
+              ? savedTheme
               : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
                 ? 'dark'
                 : 'light'
+          var savedPalette = localStorage.getItem('usagesc_palette')
+          var validPalettes = ['vercel', 'paper', 'slate', 'terminal', 'midnight', 'braun']
+          var palette = validPalettes.indexOf(savedPalette) !== -1 ? savedPalette : 'vercel'
           document.documentElement.dataset.theme = theme
+          document.documentElement.dataset.palette = palette
+          if (window.location.search.indexOf('mode=tray-popover') !== -1) {
+            document.documentElement.classList.add('tray-popover-mode')
+          }
         } catch (_) {}
       })()
     </script>

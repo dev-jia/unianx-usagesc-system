@@ -6,11 +6,10 @@ import type { TimeseriesPoint } from '@/types/api'
 import {
   formatCost,
   formatTokens,
-  SERIES_PALETTE_DARK,
-  SERIES_PALETTE_LIGHT,
   TOOL_MAP,
   toolLabel,
 } from '@/utils/format'
+import { THEME_COLORS } from '@/utils/themes'
 
 const props = defineProps<{
   points: TimeseriesPoint[]
@@ -70,7 +69,8 @@ const PAD_B = 24
 const CHART_H = 186
 
 const chartData = computed(() => {
-  const palette = appState.theme === 'dark' ? SERIES_PALETTE_DARK : SERIES_PALETTE_LIGHT
+  const themeColors = THEME_COLORS[appState.palette][appState.theme]
+  const palette = [...themeColors.series, themeColors.textMuted]
   const valOf = (p: TimeseriesPoint) => (props.metric === 'cost' ? p.cost_usd : p.total_tokens)
 
   const groupTotals = new Map<string, number>()
@@ -85,7 +85,7 @@ const chartData = computed(() => {
   const hasOther = sortedGroups.length > 5
 
   const colorFor = (key: string, idx: number) => {
-    if (key === '__other__') return appState.theme === 'dark' ? '#666666' : '#A3A3A3'
+    if (key === '__other__') return themeColors.textMuted
     if (props.groupBy === 'tool' && TOOL_MAP[key]) {
       return appState.theme === 'dark' ? TOOL_MAP[key].darkColor : TOOL_MAP[key].color
     }

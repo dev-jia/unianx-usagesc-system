@@ -44,9 +44,9 @@ pub fn format_budget_alert(data: &Value) -> Option<(String, String)> {
     let limit = data.get("limit_value").and_then(|v| v.as_f64()).unwrap_or(0.0);
 
     let title = if level == "exceeded" {
-        format!("usagesc · Budget exceeded: {rule}")
+        format!("UsageSC · Budget exceeded: {rule}")
     } else {
-        format!("usagesc · Budget warning: {rule}")
+        format!("UsageSC · Budget warning: {rule}")
     };
     let body = if metric == "cost_usd" {
         format!("Current ${cur:.2} / limit ${limit:.2}")
@@ -125,7 +125,7 @@ pub fn spawn_sse_and_poll_loop(app: AppHandle) {
                                     let _ = app
                                         .notification()
                                         .builder()
-                                        .title("usagesc · Sync warning")
+                                        .title("UsageSC · Sync warning")
                                         .body(body)
                                         .show();
                                 }
@@ -172,7 +172,7 @@ mod tests {
             "limit_value": 50.0
         });
         let (title, body) = format_budget_alert(&v).unwrap();
-        assert_eq!(title, "usagesc · Budget exceeded: Monthly cap");
+        assert_eq!(title, "UsageSC · Budget exceeded: Monthly cap");
         assert_eq!(body, "Current $52.40 / limit $50.00");
     }
 }

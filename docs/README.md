@@ -1,6 +1,6 @@
-# usagesc 设计规格文档中心
+# UsageSC 设计规格文档中心
 
-本目录沉淀了 `usagesc` 的全套架构、数据、同步、安全、视觉与实施规范，作为 Phase 1–4 实现的单一事实来源（Single Source of Truth）。
+本目录沉淀了 `UsageSC` 的全套架构、数据、同步、安全、视觉与实施规范，作为 Phase 1–4 实现的单一事实来源（Single Source of Truth）。
 
 ---
 

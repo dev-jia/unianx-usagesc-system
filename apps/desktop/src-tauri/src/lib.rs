@@ -9,6 +9,7 @@ use sidecar::{EngineConnection, SidecarHandle};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 use tauri::{AppHandle, Manager, RunEvent, State};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_dialog::DialogExt;
@@ -21,6 +22,20 @@ pub struct AppState {
     pub quitting: AtomicBool,
     pub show_in_menu_bar: AtomicBool,
     pub prefs_path: PathBuf,
+    pub last_resident_close: Mutex<Option<Instant>>,
+    pub last_popover_blur_closed_at: Mutex<Option<Instant>>,
+}
+
+pub fn quit_application(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.quitting.store(true, Ordering::SeqCst);
+    window::close_tray_popover(app);
+    if let Ok(mut guard) = state.sidecar.lock() {
+        if let Some(mut handle) = guard.take() {
+            handle.shutdown();
+        }
+    }
+    app.exit(0);
 }
 
 #[tauri::command]
@@ -29,8 +44,19 @@ fn get_engine_connection(state: State<'_, AppState>) -> EngineConnection {
 }
 
 #[tauri::command]
-fn open_main_window(app: AppHandle) -> Result<(), String> {
-    window::open_or_focus_main(&app)
+fn open_main_window(app: AppHandle, tab: Option<String>) -> Result<(), String> {
+    window::close_tray_popover(&app);
+    window::open_or_focus_main(&app, tab.as_deref())
+}
+
+#[tauri::command]
+fn close_tray_popover(app: AppHandle) {
+    window::close_tray_popover(&app);
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    quit_application(&app);
 }
 
 #[tauri::command]
@@ -73,6 +99,9 @@ fn get_show_in_menu_bar(state: State<'_, AppState>) -> bool {
 fn set_show_in_menu_bar(app: AppHandle, state: State<'_, AppState>, visible: bool) -> Result<bool, String> {
     state.show_in_menu_bar.store(visible, Ordering::SeqCst);
     let _ = prefs::save_prefs(&state.prefs_path, &prefs::DesktopPrefs { show_in_menu_bar: visible });
+    if !visible {
+        window::close_tray_popover(&app);
+    }
     if let Some(tray) = app.tray_by_id("main-tray") {
         tray.set_visible(visible).map_err(|e| e.to_string())?;
     }
@@ -99,6 +128,8 @@ pub fn run() {
         quitting: AtomicBool::new(false),
         show_in_menu_bar: AtomicBool::new(initial_prefs.show_in_menu_bar),
         prefs_path,
+        last_resident_close: Mutex::new(None),
+        last_popover_blur_closed_at: Mutex::new(None),
     };
 
     let app = tauri::Builder::default()
@@ -119,6 +150,8 @@ pub fn run() {
             get_show_in_menu_bar,
             set_show_in_menu_bar,
             open_main_window,
+            close_tray_popover,
+            quit_app,
             pick_directory,
         ])
         .setup(|app| {
@@ -139,7 +172,7 @@ pub fn run() {
             });
 
             notify::spawn_sse_and_poll_loop(handle.clone());
-            let _ = window::open_or_focus_main(&handle);
+            let _ = window::open_or_focus_main(&handle, None);
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -148,10 +181,24 @@ pub fn run() {
     app.run(|app_handle, event| {
         let state = app_handle.state::<AppState>();
         match event {
-            RunEvent::ExitRequested { api, .. } => {
-                // Keep tray and Go daemon running when main WebView is destroyed on window close.
-                if !state.quitting.load(Ordering::SeqCst) {
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => {
+                window::close_tray_popover(app_handle);
+                let _ = window::open_or_focus_main(app_handle, None);
+            }
+            RunEvent::ExitRequested { code, api, .. } => {
+                // Keep tray and Go daemon running only when a resident window close emptied the window list.
+                // Explicit Cmd+Q / Dock Quit still exits cleanly.
+                if state.quitting.load(Ordering::SeqCst) {
+                    return;
+                }
+                if code.is_none()
+                    && state.show_in_menu_bar.load(Ordering::SeqCst)
+                    && window::consume_recent_resident_close(app_handle)
+                {
                     api.prevent_exit();
+                } else {
+                    state.quitting.store(true, Ordering::SeqCst);
                 }
             }
             RunEvent::Exit => {

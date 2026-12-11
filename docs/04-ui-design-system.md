@@ -1,6 +1,6 @@
 # Vercel 风格视觉系统与桌面前端架构
 
-本文档定义 `usagesc` 的视觉规范（严格对齐 `https://vercel.com/design.md` 与 `https://vercel.com/design.dark.md`）、核心界面信息架构、Vercel 风格用量分享卡片图生成方案，以及由 **Vue 3 + TypeScript + Vite + Tailwind CSS v4** 构建、服务于 Tauri 桌面端（及本地开发预览）的前端架构。
+本文档定义 `UsageSC` 的视觉规范（严格对齐 `https://vercel.com/design.md` 与 `https://vercel.com/design.dark.md`）、核心界面信息架构、Vercel 风格用量分享卡片图生成方案，以及由 **Vue 3 + TypeScript + Vite + Tailwind CSS v4** 构建、服务于 Tauri 桌面端（及本地开发预览）的前端架构。
 
 ---
 
@@ -175,7 +175,7 @@ Vercel 设计系统的本质是 **「工程克制主义（Minimalism as an engin
 
 - **支持尺寸**：`1200 × 630`（横版，适合 GitHub README / X / 博客）与 `1080 × 1350`（竖版，适合微信/手机分享）。
 - **视觉元素**（完全复刻 `vercel.com/design.md` 与 `design.dark.md` 卡片风格）：
-  - 顶栏：极简文本标题 `usagesc · AI 用量总结` + 统计周期胶囊（如 `近 30 天 · 2026 年 12 月`）+ 设备数徽标（如 `3 台设备汇总`）；
+  - 顶栏：极简文本标题 `UsageSC · AI 用量总结` + 统计周期胶囊（如 `近 30 天 · 2026 年 12 月`）+ 设备数徽标（如 `3 台设备汇总`）；
   - 核心指标区：超大 `Geist Mono` 数字展示总 Token 与等效费用（若含估算则右下角带极小 `includes ~est` 说明）；
   - 中部：近 12 周或全期迷你灰度热力图点阵；
   - 底部：Top 3 模型与工具占比细条 + 生成日期；

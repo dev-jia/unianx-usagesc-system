@@ -22,9 +22,6 @@ export const ALL_TOOLS: ToolMeta[] = [
 
 export const TOOL_MAP: Record<string, ToolMeta> = Object.fromEntries(ALL_TOOLS.map((t) => [t.id, t]))
 
-export const SERIES_PALETTE_LIGHT = ['#171717', '#0070F3', '#45A557', '#F5A623', '#6E56CF', '#8F8F8F']
-export const SERIES_PALETTE_DARK = ['#EDEDED', '#3291FF', '#45A557', '#F5A623', '#8B75F8', '#666666']
-
 export function toolLabel(tool: string): string {
   return TOOL_MAP[tool]?.label ?? tool
 }

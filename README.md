@@ -1,8 +1,8 @@
-# usagesc
+# UsageSC
 
 > 跨平台、极低占用、无服务端多端同步的个人 AI 用量统计工具。
 
-`usagesc` 专注于**零入侵解析本机 AI 编程工具日志**，在不接入任何云端 API Key 或账单账号的前提下，统一统计 Token 消耗、缓存命中效率、5 小时滚动窗口及等效费用，并通过 **WebDAV** 或 **GitHub / Gitea 私有仓库** 实现个人多设备间的安全同步。
+`UsageSC` 专注于**零入侵解析本机 AI 编程工具日志**，在不接入任何云端 API Key 或账单账号的前提下，统一统计 Token 消耗、缓存命中效率、5 小时滚动窗口及等效费用，并通过 **WebDAV** 或 **GitHub / Gitea 私有仓库** 实现个人多设备间的安全同步。
 
 > **当前项目状态**：**Phase 1（Go 核心引擎 + 本地采集器 + CLI）**、**Phase 2（Vue 3 桌面看板 + 分享卡片 + i18n）** 与 **Phase 3（Tauri v2 桌面壳 + 托盘 + Sidecar + OS Keychain）** 已实现并通过构建测试；**Phase 4（WebDAV / GitHub / Gitea 同步 + E2EE）** 待开发。
 
@@ -40,7 +40,7 @@
 | 桌面外壳与托盘 | **Tauri v2 (Rust)** | 系统托盘实时摘要、关窗销毁 WebView、原生通知、OS 凭据库 |
 | 本地核心引擎与 CLI | **Go 1.24+ (`CGO_ENABLED=0`)** | 采集器、SQLite 存储、定价与窗口计算、Sync Engine、E2EE、HTTP API |
 | 本地数据库 | **SQLite (`modernc.org/sqlite`)** | WAL 模式 + 断点续读表 + 多维复合索引 |
-| 桌面端前端界面 | **Vue 3 + TS + Vite + Tailwind CSS v4** | Geist Sans / Mono、自定义轻量 SVG 图表、中英双语 i18n |
+| 桌面端前端界面 | **Vue 3 + TS + Vite + Tailwind CSS v4** | Geist Sans / SF Mono、自定义轻量 SVG 图表、中英双语 i18n |
 | 同步与加密 | **WebDAV / GitHub / Gitea + AES-256-GCM** | 设备分片目录布局、可选端到端加密（`PBKDF2-SHA256`） |
 
 ---
@@ -64,12 +64,12 @@
 
 ### macOS（Apple Silicon）首次运行放行
 
-1. 下载 `*_aarch64.dmg`，打开后将 `usagesc.app` 拖入「应用程序」（`/Applications`）。
-2. 由于当前未接入付费 Apple Developer 官方代码签名与公证（仅内置 Ad-hoc 签名），浏览器下载的 `.dmg` 会附带系统隔离属性 `com.apple.quarantine`。在 Apple Silicon 与 macOS 15+ 上直接启动通常会提示**「“usagesc”已损坏，无法打开」**（且 macOS 15 已移除右键「打开」绕过），这并非安装包损坏。
+1. 下载 `*_aarch64.dmg`，打开后将 `UsageSC.app` 拖入「应用程序」（`/Applications`）。
+2. 由于当前未接入付费 Apple Developer 官方代码签名与公证（仅内置 Ad-hoc 签名），浏览器下载的 `.dmg` 会附带系统隔离属性 `com.apple.quarantine`。在 Apple Silicon 与 macOS 15+ 上直接启动通常会提示**「“UsageSC”已损坏，无法打开」**（且 macOS 15 已移除右键「打开」绕过），这并非安装包损坏。
 3. 在终端执行以下命令清除隔离标记后即可正常打开：
 
 ```bash
-xattr -dr com.apple.quarantine /Applications/usagesc.app
+xattr -dr com.apple.quarantine /Applications/UsageSC.app
 ```
 
 > 采用 Ad-hoc 签名时，后续版本升级可能导致 macOS 钥匙串（Keychain）再次请求凭据访问授权，属正常现象。

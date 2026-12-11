@@ -2,8 +2,16 @@ import { computed, reactive, watch } from 'vue'
 import { DemoAdapter } from '@/adapters/demo'
 import { ApiError, LocalGoAdapter, normalizeBaseUrl, resolveInitialConnection } from '@/adapters/localGo'
 import type { DataAdapter } from '@/adapters/types'
-import type { CurrencyCode, DeviceSummary, NavTab, PeriodPreset, SyncTriggerResult, ThemeMode, UsageQuery } from '@/types/api'
+import type { ColorPalette, CurrencyCode, DeviceSummary, NavTab, PeriodPreset, SyncTriggerResult, ThemeMode, ThemePreference, UsageQuery } from '@/types/api'
 import { computePeriodRange } from '@/utils/format'
+import {
+  PALETTE_STORAGE_KEY,
+  parseColorPalette,
+  parseThemePreference,
+  readStoredThemePrefs,
+  resolveThemeMode,
+  THEME_STORAGE_KEY,
+} from '@/utils/themes'
 
 export interface ToastItem {
   id: number
@@ -27,25 +35,26 @@ function initialDebugMode(): boolean {
   }
 }
 
-function initialTheme(): ThemeMode {
+const initialPrefs = readStoredThemePrefs()
+
+function applyTheme(resolved: ThemeMode, palette: ColorPalette) {
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.theme = resolved
+    document.documentElement.dataset.palette = palette
+  }
+}
+
+function persistThemePreference(pref: ThemePreference) {
   try {
-    const saved = localStorage.getItem('usagesc_theme')
-    if (saved === 'light' || saved === 'dark') return saved
+    localStorage.setItem(THEME_STORAGE_KEY, pref)
   } catch {
     // ignore
   }
-  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
-    return 'dark'
-  }
-  return 'light'
 }
 
-function applyTheme(theme: ThemeMode) {
-  if (typeof document !== 'undefined') {
-    document.documentElement.dataset.theme = theme
-  }
+function persistPalette(palette: ColorPalette) {
   try {
-    localStorage.setItem('usagesc_theme', theme)
+    localStorage.setItem(PALETTE_STORAGE_KEY, palette)
   } catch {
     // ignore
   }
@@ -56,7 +65,9 @@ const demoAdapter = new DemoAdapter()
 
 export const appState = reactive({
   activeTab: parseHashTab() as NavTab,
-  theme: initialTheme() as ThemeMode,
+  themePreference: initialPrefs.preference as ThemePreference,
+  palette: initialPrefs.palette as ColorPalette,
+  theme: initialPrefs.resolved as ThemeMode,
   debugMode: initialDebugMode(),
   period: '30d' as PeriodPreset,
   customDay: null as string | null,
@@ -105,9 +116,24 @@ export function setTab(tab: NavTab) {
   }
 }
 
+export function setThemePreference(pref: ThemePreference) {
+  const valid = parseThemePreference(pref)
+  appState.themePreference = valid
+  appState.theme = resolveThemeMode(valid)
+  applyTheme(appState.theme, appState.palette)
+  persistThemePreference(valid)
+}
+
+export function setPalette(palette: ColorPalette) {
+  const valid = parseColorPalette(palette)
+  appState.palette = valid
+  applyTheme(appState.theme, appState.palette)
+  persistPalette(valid)
+}
+
 export function toggleTheme() {
-  appState.theme = appState.theme === 'dark' ? 'light' : 'dark'
-  applyTheme(appState.theme)
+  const next: ThemeMode = appState.theme === 'dark' ? 'light' : 'dark'
+  setThemePreference(next)
 }
 
 export function setDebugMode(enabled: boolean) {
@@ -297,11 +323,27 @@ export async function triggerSyncNow(): Promise<SyncTriggerResult> {
 export async function initAppState() {
   if (initialized) return
   initialized = true
-  applyTheme(appState.theme)
+  applyTheme(appState.theme, appState.palette)
 
   if (typeof window !== 'undefined') {
     window.addEventListener('hashchange', () => {
       appState.activeTab = parseHashTab()
+    })
+    window.addEventListener('storage', (e) => {
+      if (e.key === THEME_STORAGE_KEY || e.key === PALETTE_STORAGE_KEY || e.key === null) {
+        const next = readStoredThemePrefs()
+        appState.themePreference = next.preference
+        appState.palette = next.palette
+        appState.theme = next.resolved
+        applyTheme(appState.theme, appState.palette)
+      }
+    })
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
+    mq?.addEventListener?.('change', () => {
+      if (appState.themePreference === 'system') {
+        appState.theme = resolveThemeMode('system')
+        applyTheme(appState.theme, appState.palette)
+      }
     })
   }
 

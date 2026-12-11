@@ -1,12 +1,12 @@
 # 系统总体架构与低占用工程设计
 
-本文档定义 `usagesc` 的总体系统拓扑、规划的 Monorepo 目录结构、Tauri v2 与 Go 核心引擎之间的进程生命周期及 IPC 握手协议、闲置低占用内存预算控制，以及完整 CLI 与本地 HTTP API 契约。
+本文档定义 `UsageSC` 的总体系统拓扑、规划的 Monorepo 目录结构、Tauri v2 与 Go 核心引擎之间的进程生命周期及 IPC 握手协议、闲置低占用内存预算控制，以及完整 CLI 与本地 HTTP API 契约。
 
 ---
 
 ## 1. 系统总体拓扑
 
-`usagesc` 采用 **本地单引擎 + 极薄桌面壳** 的跨平台低占用架构（支持 Tauri 桌面端与 Linux/WSL 无头 CLI/Daemon）：
+`UsageSC` 采用 **本地单引擎 + 极薄桌面壳** 的跨平台低占用架构（支持 Tauri 桌面端与 Linux/WSL 无头 CLI/Daemon）：
 
 ```mermaid
 flowchart LR
@@ -180,12 +180,13 @@ Go 引擎本身不链接 GUI/Keychain 原生 C 库，需要桌面交互时采用
 3. **远端批量同步周期（默认 15 分钟）**：
    - 仅当本地数据库存在 `dirty_months`（过去 15 分钟内有新增/变更记录）或到达远端 Pull 检查点时才发起网络请求；无变更时静默跳过，避免无意义网络唤醒与 Git 提交污染。
 
-### 4.3 系统托盘实时摘要设计
+### 4.3 系统托盘实时摘要与 macOS 菜单栏浮窗
 
-系统托盘保持纯原生菜单渲染（不挂载隐藏 HTML 托盘弹窗），右键菜单或点击菜单结构如下：
+- **macOS**：点击菜单栏图标在图标正下方按需创建轻量 Vue WebView 浮窗（`312 × 276`，无边框圆角卡片，对齐 Vercel 设计系统，展示今日费用/Token/缓存命中率、活跃 5h 窗口进度与倒计时、同步状态以及「打开看板 / 立即同步 / 设置 / 退出」快捷操作）；失焦、`Esc` 或再次点击图标时立即销毁 WebView 释放内存，闲置期保持 0 MB WebView 占用。右键菜单保留精简原生操作（`Open Dashboard`、`Sync Now`、`Launch at Startup`、`Quit UsageSC`）。关闭主窗口时保持后台驻留，点击程序坞图标通过 `RunEvent::Reopen` 重新唤起主窗口。
+- **Windows / Linux**：系统托盘保持纯原生菜单渲染（不挂载隐藏 HTML 托盘弹窗），左键点击托盘图标打开/聚焦主看板窗口，右键菜单结构如下：
 
 ```text
-usagesc · 今日 $3.42 / 1.84M tokens
+UsageSC · 今日 $3.42 / 1.84M tokens
 ────────────────────────────────────
 5h 窗口: 420K tokens (剩余 2h 14m)
 同步: 已同步 · 4 分钟前 (GitHub)
@@ -194,10 +195,10 @@ usagesc · 今日 $3.42 / 1.84M tokens
 立即扫描并同步 (Sync Now)
 ────────────────────────────────────
 开机自启 [✓]
-退出 usagesc
+退出 UsageSC
 ```
 
-Rust 层每 60 秒（或收到 SSE `tray_dirty` 推送时）请求 `/api/v1/tray-summary` 更新菜单文本，单次 payload `< 300 bytes`。
+Rust 层每 60 秒（或收到 SSE `tray_dirty` 推送时）请求 `/api/v1/tray-summary` 更新菜单/提示文本，单次 payload `< 300 bytes`。
 
 ---
 

@@ -97,6 +97,11 @@ func TestAPISecurityAndEndpoints(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &js); err != nil {
 			t.Fatalf("GET %s invalid JSON: %v", path, err)
 		}
+		if path == "/api/v1/tray-summary" {
+			if _, ok := js["today_cache_hit_rate"]; !ok {
+				t.Fatalf("GET %s missing today_cache_hit_rate: %v", path, js)
+			}
+		}
 	}
 }
 

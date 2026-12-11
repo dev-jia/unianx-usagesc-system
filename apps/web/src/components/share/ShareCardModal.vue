@@ -192,6 +192,7 @@ function onDownloadSvg() {
           <ShareCardSvg
             :layout="layout"
             :theme="cardTheme"
+            :palette="appState.palette"
             :period-label="periodLabel"
             :date-range-label="dateRangeLabel"
             :device-count="appState.devices.length || 1"

@@ -10,6 +10,8 @@ import {
   handleAdapterError,
   pushToast,
   setDebugMode,
+  setPalette,
+  setThemePreference,
   switchToDemoMode,
   triggerSyncNow,
 } from '@/composables/useAppState'
@@ -21,8 +23,10 @@ import type {
   PricingOverride,
   PricingRate,
   SyncConfig,
+  ThemePreference,
 } from '@/types/api'
 import { formatShortTime, toolLabel } from '@/utils/format'
+import { PALETTES, THEME_COLORS } from '@/utils/themes'
 
 const { t, locale } = useI18n()
 
@@ -459,6 +463,9 @@ async function onTestConnect() {
   <div class="space-y-4 pt-3">
     <!-- Top Section Anchor Pills -->
     <nav class="flex flex-wrap items-center gap-1.5">
+      <button type="button" class="ds-btn h-7 text-[11px]" @click="scrollToSection('sec-appearance')">
+        {{ t('settings.navAppearance') }}
+      </button>
       <button type="button" class="ds-btn h-7 text-[11px]" @click="scrollToSection('sec-global')">
         {{ t('settings.navGlobal') }}
       </button>
@@ -486,6 +493,95 @@ async function onTestConnect() {
         {{ t('settings.navConnection') }}
       </button>
     </nav>
+
+    <!-- 0. Appearance & Theme -->
+    <section id="sec-appearance" class="ds-card p-4 space-y-3">
+      <div>
+        <h2 class="text-[13px] font-semibold m-0" style="color: var(--ds-gray-1000)">
+          {{ t('settings.appearanceTitle') }}
+        </h2>
+        <p class="text-[12px] m-0 mt-0.5" style="color: var(--ds-gray-900)">
+          {{ t('settings.appearanceDesc') }}
+        </p>
+      </div>
+
+      <div class="space-y-1.5 pt-1">
+        <span class="block text-[12px]" style="color: var(--ds-gray-900)">
+          {{ t('settings.themeModeLabel') }}
+        </span>
+        <div
+          class="inline-flex items-center p-0.5 rounded-[8px]"
+          style="background-color: var(--ds-gray-100); box-shadow: var(--ds-shadow-border)"
+        >
+          <button
+            v-for="opt in ([
+              { id: 'light', labelKey: 'settings.themeLight' },
+              { id: 'dark', labelKey: 'settings.themeDark' },
+              { id: 'system', labelKey: 'settings.themeSystem' },
+            ] as Array<{ id: ThemePreference; labelKey: string }>)"
+            :key="opt.id"
+            type="button"
+            class="h-7 px-3 rounded-[6px] text-[12px] font-medium border-0 cursor-pointer transition-colors"
+            :style="
+              appState.themePreference === opt.id
+                ? {
+                    backgroundColor: 'var(--ds-background-100)',
+                    color: 'var(--ds-gray-1000)',
+                    boxShadow: 'var(--ds-shadow-small)',
+                  }
+                : {
+                    backgroundColor: 'transparent',
+                    color: 'var(--ds-gray-900)',
+                  }
+            "
+            :data-testid="`theme-mode-${opt.id}`"
+            @click="setThemePreference(opt.id)"
+          >
+            {{ t(opt.labelKey) }}
+          </button>
+        </div>
+      </div>
+
+      <div class="space-y-1.5 pt-2" style="border-top: 1px solid var(--ds-gray-400)">
+        <span class="block text-[12px]" style="color: var(--ds-gray-900)">
+          {{ t('settings.paletteLabel') }}
+        </span>
+        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
+          <button
+            v-for="p in PALETTES"
+            :key="p.id"
+            type="button"
+            class="flex flex-col gap-2 p-2.5 rounded-[8px] border-0 text-left cursor-pointer transition-all"
+            :style="{
+              backgroundColor: THEME_COLORS[p.id][appState.theme].surface,
+              color: THEME_COLORS[p.id][appState.theme].textPrimary,
+              boxShadow:
+                appState.palette === p.id
+                  ? '0 0 0 2px var(--ds-accent-blue)'
+                  : `0 0 0 1px ${THEME_COLORS[p.id][appState.theme].border}`,
+            }"
+            :data-testid="`palette-card-${p.id}`"
+            @click="setPalette(p.id)"
+          >
+            <div class="flex items-center justify-between gap-1.5">
+              <span
+                class="w-3 h-3 rounded-full shrink-0"
+                :style="{ backgroundColor: THEME_COLORS[p.id][appState.theme].accent }"
+              />
+              <div class="flex items-center gap-1">
+                <span
+                  v-for="(swatch, idx) in THEME_COLORS[p.id][appState.theme].series.slice(0, 3)"
+                  :key="idx"
+                  class="w-2 h-2 rounded-full"
+                  :style="{ backgroundColor: swatch }"
+                />
+              </div>
+            </div>
+            <span class="text-[12px] font-medium leading-none">{{ p.label }}</span>
+          </button>
+        </div>
+      </div>
+    </section>
 
     <!-- 0. Global Configuration -->
     <section id="sec-global" class="ds-card p-4 space-y-3">

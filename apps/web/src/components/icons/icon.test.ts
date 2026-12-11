@@ -19,16 +19,18 @@ async function renderIconSvg(name: IconName) {
 }
 
 describe('Icon', () => {
-  it('renders crisp Lucide icons for settings, share, folder, and exchange', async () => {
+  it('renders crisp Lucide icons for settings, share, folder, exchange, and power', async () => {
     const settingsHtml = await renderIconSvg('settings')
     const sunHtml = await renderIconSvg('sun')
     const shareHtml = await renderIconSvg('share')
     const folderHtml = await renderIconSvg('folder')
     const exchangeHtml = await renderIconSvg('exchange')
+    const powerHtml = await renderIconSvg('power')
 
     expect(settingsHtml).not.toBe(sunHtml)
     expect(shareHtml).toContain('viewBox="0 0 24 24"')
     expect(folderHtml).toContain('<svg')
     expect(exchangeHtml).toContain('<svg')
+    expect(powerHtml).toContain('<svg')
   })
 })

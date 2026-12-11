@@ -217,14 +217,15 @@ func (s *Store) GetTraySummary(ctx context.Context, currency string, cnyRate flo
 		status = "ready"
 	}
 	return model.TraySummary{
-		TodayCostUSD:     ov.TotalCostUSD,
-		TodayCostDisplay: ov.TotalCostDisplay,
-		TodayTokens:      ov.TotalTokens,
-		Currency:         ov.Currency,
-		HasEstimated:     ov.HasEstimated,
-		ActiveWindow:     ov.ActiveWindow,
-		SyncProvider:     syncProvider,
-		LastSyncedMS:     lastSyncedMS,
-		SyncStatus:       status,
+		TodayCostUSD:      ov.TotalCostUSD,
+		TodayCostDisplay:  ov.TotalCostDisplay,
+		TodayTokens:       ov.TotalTokens,
+		TodayCacheHitRate: ov.CacheHitRate,
+		Currency:          ov.Currency,
+		HasEstimated:      ov.HasEstimated,
+		ActiveWindow:      ov.ActiveWindow,
+		SyncProvider:      syncProvider,
+		LastSyncedMS:      lastSyncedMS,
+		SyncStatus:        status,
 	}, nil
 }

@@ -33,6 +33,12 @@
   --ds-heat-2: #a3a3a3;
   --ds-heat-3: #525252;
   --ds-heat-4: #171717;
+
+  --ds-series-1: #171717;
+  --ds-series-2: #0070f3;
+  --ds-series-3: #17a34a;
+  --ds-series-4: #d97706;
+  --ds-series-5: #8f8f8f;
 }
 
 /* =========================================================
@@ -67,11 +73,310 @@
   --ds-heat-2: #5c5c5c;
   --ds-heat-3: #999999;
   --ds-heat-4: #ededed;
+
+  --ds-series-1: #ededed;
+  --ds-series-2: #3291ff;
+  --ds-series-3: #45a557;
+  --ds-series-4: #f5a623;
+  --ds-series-5: #666666;
+}
+
+/* =========================================================
+   Palette Overrides (Paper, Slate, Terminal, Midnight, Braun)
+   ========================================================= */
+[data-palette="paper"][data-theme="light"] {
+  --ds-background-200: #f5f2eb;
+  --ds-background-100: #fcfbf8;
+  --ds-gray-100: #ede8de;
+  --ds-gray-200: #e5dfd3;
+  --ds-gray-300: #dbd3c4;
+  --ds-gray-400: #e2dacb;
+  --ds-gray-700: #948d81;
+  --ds-gray-900: #635d53;
+  --ds-gray-1000: #1f1d1a;
+  --ds-border-alpha: #2d24181a;
+  --ds-accent-blue: #c96442;
+  --ds-accent-blue-bg: #c964421a;
+  --ds-status-success: #c96442;
+  --ds-status-emerald: #3d7a5a;
+  --ds-status-amber: #c27803;
+  --ds-status-red: #c43e3e;
+  --ds-heat-0: #ede8de;
+  --ds-heat-1: #e8c4b4;
+  --ds-heat-2: #dc967a;
+  --ds-heat-3: #c96442;
+  --ds-heat-4: #8f3b20;
+  --ds-series-1: #c96442;
+  --ds-series-2: #2f6f6d;
+  --ds-series-3: #b8862d;
+  --ds-series-4: #6a5d8f;
+  --ds-series-5: #4b7a57;
+}
+
+[data-palette="paper"][data-theme="dark"] {
+  --ds-background-200: #161412;
+  --ds-background-100: #1e1b18;
+  --ds-gray-100: #282420;
+  --ds-gray-200: #322d28;
+  --ds-gray-300: #3d3731;
+  --ds-gray-400: #35302a;
+  --ds-gray-700: #756e63;
+  --ds-gray-900: #aba396;
+  --ds-gray-1000: #f2ede4;
+  --ds-border-alpha: #f5ecde1c;
+  --ds-accent-blue: #e07a56;
+  --ds-accent-blue-bg: #e07a5626;
+  --ds-status-success: #e07a56;
+  --ds-status-emerald: #5ba37a;
+  --ds-status-amber: #e5a93b;
+  --ds-status-red: #e56b6b;
+  --ds-heat-0: #26221e;
+  --ds-heat-1: #4d2e22;
+  --ds-heat-2: #7c432d;
+  --ds-heat-3: #b55e3f;
+  --ds-heat-4: #e88b68;
+  --ds-series-1: #e07a56;
+  --ds-series-2: #4da6a3;
+  --ds-series-3: #d9a74a;
+  --ds-series-4: #9b8cc4;
+  --ds-series-5: #6aa378;
+}
+
+[data-palette="slate"][data-theme="light"] {
+  --ds-background-200: #f4f6f9;
+  --ds-background-100: #ffffff;
+  --ds-gray-100: #eceff4;
+  --ds-gray-200: #e2e7f0;
+  --ds-gray-300: #d5dce8;
+  --ds-gray-400: #dfe4ee;
+  --ds-gray-700: #8896ab;
+  --ds-gray-900: #526075;
+  --ds-gray-1000: #0f172a;
+  --ds-border-alpha: #0f172a17;
+  --ds-accent-blue: #5e6ad2;
+  --ds-accent-blue-bg: #5e6ad21a;
+  --ds-status-success: #5e6ad2;
+  --ds-status-emerald: #16a34a;
+  --ds-status-amber: #d97706;
+  --ds-status-red: #e11d48;
+  --ds-heat-0: #eceff4;
+  --ds-heat-1: #c9cef2;
+  --ds-heat-2: #96a0e6;
+  --ds-heat-3: #5e6ad2;
+  --ds-heat-4: #3a439b;
+  --ds-series-1: #5e6ad2;
+  --ds-series-2: #0ea5e9;
+  --ds-series-3: #10b981;
+  --ds-series-4: #8b5cf6;
+  --ds-series-5: #f59e0b;
+}
+
+[data-palette="slate"][data-theme="dark"] {
+  --ds-background-200: #0d0f14;
+  --ds-background-100: #141720;
+  --ds-gray-100: #1c202c;
+  --ds-gray-200: #242938;
+  --ds-gray-300: #2e3446;
+  --ds-gray-400: #282e3f;
+  --ds-gray-700: #5f6b82;
+  --ds-gray-900: #94a0b8;
+  --ds-gray-1000: #edf0f7;
+  --ds-border-alpha: #e2e8f01c;
+  --ds-accent-blue: #7e8af2;
+  --ds-accent-blue-bg: #7e8af229;
+  --ds-status-success: #7e8af2;
+  --ds-status-emerald: #34d399;
+  --ds-status-amber: #fbbf24;
+  --ds-status-red: #fb7185;
+  --ds-heat-0: #1b1f2b;
+  --ds-heat-1: #2b325c;
+  --ds-heat-2: #434e94;
+  --ds-heat-3: #6370d4;
+  --ds-heat-4: #9ca6ff;
+  --ds-series-1: #7e8af2;
+  --ds-series-2: #38bdf8;
+  --ds-series-3: #34d399;
+  --ds-series-4: #a78bfa;
+  --ds-series-5: #fbbf24;
+}
+
+[data-palette="terminal"][data-theme="light"] {
+  --ds-background-200: #f5f7f6;
+  --ds-background-100: #ffffff;
+  --ds-gray-100: #ecf0ee;
+  --ds-gray-200: #e2e8e5;
+  --ds-gray-300: #d6dfda;
+  --ds-gray-400: #dce3df;
+  --ds-gray-700: #87978f;
+  --ds-gray-900: #52635b;
+  --ds-gray-1000: #111a16;
+  --ds-border-alpha: #10201817;
+  --ds-accent-blue: #0e9f6e;
+  --ds-accent-blue-bg: #0e9f6e1a;
+  --ds-status-success: #0e9f6e;
+  --ds-status-emerald: #0e9f6e;
+  --ds-status-amber: #d97706;
+  --ds-status-red: #dc2626;
+  --ds-heat-0: #ecf0ee;
+  --ds-heat-1: #a7e3cb;
+  --ds-heat-2: #5bc49b;
+  --ds-heat-3: #16986a;
+  --ds-heat-4: #0a5c3f;
+  --ds-series-1: #0e9f6e;
+  --ds-series-2: #0284c7;
+  --ds-series-3: #ca8a04;
+  --ds-series-4: #0d9488;
+  --ds-series-5: #7c3aed;
+}
+
+[data-palette="terminal"][data-theme="dark"] {
+  --ds-background-200: #0b0e0d;
+  --ds-background-100: #121715;
+  --ds-gray-100: #1a211e;
+  --ds-gray-200: #222b27;
+  --ds-gray-300: #2b3631;
+  --ds-gray-400: #25302b;
+  --ds-gray-700: #5b6e65;
+  --ds-gray-900: #8fa399;
+  --ds-gray-1000: #e8f0ec;
+  --ds-border-alpha: #e2f2ea1c;
+  --ds-accent-blue: #34d399;
+  --ds-accent-blue-bg: #34d39924;
+  --ds-status-success: #34d399;
+  --ds-status-emerald: #34d399;
+  --ds-status-amber: #f59e0b;
+  --ds-status-red: #f87171;
+  --ds-heat-0: #19201d;
+  --ds-heat-1: #134232;
+  --ds-heat-2: #1a6e51;
+  --ds-heat-3: #24a879;
+  --ds-heat-4: #4fe3ad;
+  --ds-series-1: #34d399;
+  --ds-series-2: #38bdf8;
+  --ds-series-3: #facc15;
+  --ds-series-4: #2dd4bf;
+  --ds-series-5: #a78bfa;
+}
+
+[data-palette="midnight"][data-theme="light"] {
+  --ds-background-200: #eceff4;
+  --ds-background-100: #f7f9fc;
+  --ds-gray-100: #e3e8f0;
+  --ds-gray-200: #d8e0ec;
+  --ds-gray-300: #cbd5e4;
+  --ds-gray-400: #d3dce8;
+  --ds-gray-700: #8792a8;
+  --ds-gray-900: #566178;
+  --ds-gray-1000: #242936;
+  --ds-border-alpha: #2e34401c;
+  --ds-accent-blue: #3b7dd8;
+  --ds-accent-blue-bg: #3b7dd81c;
+  --ds-status-success: #3b7dd8;
+  --ds-status-emerald: #4d9375;
+  --ds-status-amber: #c98a3a;
+  --ds-status-red: #c85a66;
+  --ds-heat-0: #e3e8f0;
+  --ds-heat-1: #bad3ea;
+  --ds-heat-2: #82b2df;
+  --ds-heat-3: #498ac9;
+  --ds-heat-4: #2b5b8e;
+  --ds-series-1: #3b7dd8;
+  --ds-series-2: #4b9b9c;
+  --ds-series-3: #8e6ec8;
+  --ds-series-4: #529972;
+  --ds-series-5: #cc8b45;
+}
+
+[data-palette="midnight"][data-theme="dark"] {
+  --ds-background-200: #1a1e29;
+  --ds-background-100: #222736;
+  --ds-gray-100: #2b3144;
+  --ds-gray-200: #333a50;
+  --ds-gray-300: #3d455e;
+  --ds-gray-400: #353d54;
+  --ds-gray-700: #67738e;
+  --ds-gray-900: #97a3bd;
+  --ds-gray-1000: #dde4f0;
+  --ds-border-alpha: #d8dee91c;
+  --ds-accent-blue: #7aa2f7;
+  --ds-accent-blue-bg: #7aa2f729;
+  --ds-status-success: #7aa2f7;
+  --ds-status-emerald: #73c991;
+  --ds-status-amber: #e0af68;
+  --ds-status-red: #f7768e;
+  --ds-heat-0: #2a3042;
+  --ds-heat-1: #334a6b;
+  --ds-heat-2: #456b9b;
+  --ds-heat-3: #5e92cc;
+  --ds-heat-4: #89c4f4;
+  --ds-series-1: #7aa2f7;
+  --ds-series-2: #7dcfff;
+  --ds-series-3: #bb9af7;
+  --ds-series-4: #73daca;
+  --ds-series-5: #e0af68;
+}
+
+[data-palette="braun"][data-theme="light"] {
+  --ds-background-200: #f2f2f0;
+  --ds-background-100: #fafaf9;
+  --ds-gray-100: #e8e8e5;
+  --ds-gray-200: #dfdfdb;
+  --ds-gray-300: #d4d4cf;
+  --ds-gray-400: #dcdcd7;
+  --ds-gray-700: #91918c;
+  --ds-gray-900: #5e5e5a;
+  --ds-gray-1000: #141413;
+  --ds-border-alpha: #1414121a;
+  --ds-accent-blue: #ea580c;
+  --ds-accent-blue-bg: #ea580c1a;
+  --ds-status-success: #ea580c;
+  --ds-status-emerald: #15803d;
+  --ds-status-amber: #d97706;
+  --ds-status-red: #dc2626;
+  --ds-heat-0: #e8e8e5;
+  --ds-heat-1: #f5c7ad;
+  --ds-heat-2: #f2996b;
+  --ds-heat-3: #ea580c;
+  --ds-heat-4: #9a3412;
+  --ds-series-1: #141413;
+  --ds-series-2: #ea580c;
+  --ds-series-3: #2563eb;
+  --ds-series-4: #6b7280;
+  --ds-series-5: #0f766e;
+}
+
+[data-palette="braun"][data-theme="dark"] {
+  --ds-background-200: #111110;
+  --ds-background-100: #191918;
+  --ds-gray-100: #232321;
+  --ds-gray-200: #2c2c2a;
+  --ds-gray-300: #363633;
+  --ds-gray-400: #2e2e2b;
+  --ds-gray-700: #6b6b66;
+  --ds-gray-900: #9e9e98;
+  --ds-gray-1000: #f2f2ee;
+  --ds-border-alpha: #f4f4f01f;
+  --ds-accent-blue: #ff6b2b;
+  --ds-accent-blue-bg: #ff6b2b26;
+  --ds-status-success: #ff6b2b;
+  --ds-status-emerald: #4ade80;
+  --ds-status-amber: #facc15;
+  --ds-status-red: #f87171;
+  --ds-heat-0: #222220;
+  --ds-heat-1: #522b18;
+  --ds-heat-2: #8a401b;
+  --ds-heat-3: #cc561e;
+  --ds-heat-4: #ff7a3d;
+  --ds-series-1: #f2f2ee;
+  --ds-series-2: #ff6b2b;
+  --ds-series-3: #60a5fa;
+  --ds-series-4: #8a8a84;
+  --ds-series-5: #2dd4bf;
 }
 
 :root {
   --font-sans: 'Geist Variable', 'Geist', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
-  --font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-mono: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 * {
@@ -256,4 +561,10 @@ body {
 .desktop-no-select .allow-select * {
   user-select: text;
   -webkit-user-select: text;
+}
+
+.tray-popover-mode,
+.tray-popover-mode body {
+  background-color: transparent;
+  overflow: hidden;
 }

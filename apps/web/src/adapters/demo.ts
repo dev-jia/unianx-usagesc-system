@@ -304,10 +304,14 @@ export class DemoAdapter implements DataAdapter {
     const cur = (currency as CurrencyCode) || this.seed.currency
     const rate = cur === 'CNY' ? this.seed.cnyRate : 1
     const cost = todayEvents.reduce((s, e) => s + e.computed_cost_usd, 0)
+    const inT = todayEvents.reduce((s, e) => s + e.input_tokens, 0)
+    const crT = todayEvents.reduce((s, e) => s + e.cache_read_tokens, 0)
+    const cacheHit = inT + crT > 0 ? Math.round((crT / (inT + crT)) * 1000) / 10 : 0
     return {
       today_cost_usd: cost,
       today_cost_display: cost * rate,
       today_tokens: todayEvents.reduce((s, e) => s + eventTokens(e), 0),
+      today_cache_hit_rate: cacheHit,
       currency: cur,
       has_estimated: todayEvents.some((e) => e.is_estimated),
       active_window: win.active,

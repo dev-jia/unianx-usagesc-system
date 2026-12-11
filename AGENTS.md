@@ -1,10 +1,10 @@
 # AGENTS.md
 
-本文件为 `usagesc` 仓库的协作与设计同步指引。
+本文件为 `UsageSC` 仓库的协作与设计同步指引。
 
 ## 设计稿（Figma）
 
-- **Figma 设计文件**：[usagesc — AI Usage Tracker Design](https://www.figma.com/design/5KKcWnkCs6a7yKjM6GMEF1/usagesc-%E2%80%94-AI-Usage-Tracker-Design)
+- **Figma 设计文件**：[UsageSC — AI Usage Tracker Design](https://www.figma.com/design/5KKcWnkCs6a7yKjM6GMEF1/usagesc-%E2%80%94-AI-Usage-Tracker-Design)
 - **File Key**：`5KKcWnkCs6a7yKjM6GMEF1`
 
 ### 页面索引
@@ -16,13 +16,13 @@
 | `1:3` | `03 · Sessions & Models/Devices` | 会话明细与模型/设备分布页 |
 | `1:4` | `04 · Settings & System Tray` | 设置页（`13:16` 桌面端设置 760px）与系统托盘/原生预算告警 |
 | `1:5` | `05 · Share Cards & Mobile Web` | 分享卡片与窄屏/移动端适配 |
-| `27:16` | `06 · Color Themes Review` | 多套配色主题变量集合参考 |
+| `27:16` | `06 · Color Themes Review` | 多套配色主题变量集合参考；已落地到 `tokens.css`（`data-palette`） |
 
 ### UI 同步约定
 
 - 修改前端页面布局、交互表单或设计令牌（`apps/web/src/views/`、`apps/web/src/components/`、`apps/web/src/styles/tokens.css`）时，应同步更新对应 Figma 页面与节点。
 - 修改 Figma 时优先复用文件内的 `Color`、`Radii`、`Spacing` 本地变量与母版组件（如 `TopNavBar`），避免硬编码颜色或脱离自动布局。
-- 字体约定：中文使用 `Noto Sans SC`，英文与 UI 标签使用 `Geist`，数值/路径/代码使用 `Geist Mono`（含中文的字符串不要使用 `Geist Mono`）。
+- 字体约定：中文使用 `Noto Sans SC`，英文与 UI 标签使用 `Geist`，数值/路径/代码使用 `SF Mono`（系统字体；Figma 环境无 `SF Mono`，设计稿暂以 `Geist Mono` 代替；含中文的字符串不要使用等宽字体）。
 
 ## 项目结构
 

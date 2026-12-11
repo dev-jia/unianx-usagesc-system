@@ -14,6 +14,7 @@ import {
   Moon,
   Plug,
   Plus,
+  Power,
   RefreshCw,
   Search,
   Settings,
@@ -46,6 +47,7 @@ export type IconName =
   | 'monitor'
   | 'folder'
   | 'exchange'
+  | 'power'
 
 const ICON_MAP: Record<IconName, Component> = {
   refresh: RefreshCw,
@@ -69,6 +71,7 @@ const ICON_MAP: Record<IconName, Component> = {
   monitor: Monitor,
   folder: Folder,
   exchange: ArrowLeftRight,
+  power: Power,
 }
 
 defineProps<{

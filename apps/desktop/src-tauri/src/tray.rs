@@ -1,6 +1,5 @@
 use crate::{window, AppState};
 use serde::Deserialize;
-use std::sync::atomic::Ordering;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItem, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -27,9 +26,9 @@ pub struct TraySummary {
 }
 
 pub struct TrayMenuHandles {
-    pub summary_item: MenuItem<Wry>,
-    pub window_item: MenuItem<Wry>,
-    pub sync_item: MenuItem<Wry>,
+    pub summary_item: Option<MenuItem<Wry>>,
+    pub window_item: Option<MenuItem<Wry>>,
+    pub sync_item: Option<MenuItem<Wry>>,
     pub autostart_item: CheckMenuItem<Wry>,
 }
 
@@ -63,7 +62,7 @@ pub fn format_tray_lines(s: &TraySummary) -> (String, String, String) {
     let sym = if s.currency == "CNY" { "¥" } else { "$" };
     let est = if s.has_estimated { "~" } else { "" };
     let line1 = format!(
-        "usagesc · Today {sym}{:.2}{est} / {} tokens",
+        "UsageSC · Today {sym}{:.2}{est} / {} tokens",
         s.today_cost_display,
         format_compact_tokens(s.today_tokens)
     );
@@ -93,18 +92,6 @@ pub fn format_tray_lines(s: &TraySummary) -> (String, String, String) {
 }
 
 pub fn init_tray(app: &AppHandle) -> Result<(), String> {
-    let summary_item = MenuItemBuilder::with_id("tray_summary", "usagesc · Today $0.00 / 0 tokens")
-        .enabled(false)
-        .build(app)
-        .map_err(|e| e.to_string())?;
-    let window_item = MenuItemBuilder::with_id("tray_window", "5h window: idle")
-        .enabled(false)
-        .build(app)
-        .map_err(|e| e.to_string())?;
-    let sync_item = MenuItemBuilder::with_id("tray_sync", "Sync: Local only")
-        .enabled(false)
-        .build(app)
-        .map_err(|e| e.to_string())?;
     let open_item = MenuItemBuilder::with_id("open_dashboard", "Open Dashboard")
         .build(app)
         .map_err(|e| e.to_string())?;
@@ -118,23 +105,52 @@ pub fn init_tray(app: &AppHandle) -> Result<(), String> {
         .build(app)
         .map_err(|e| e.to_string())?;
 
-    let quit_item = MenuItemBuilder::with_id("quit_app", "Quit usagesc")
+    let quit_item = MenuItemBuilder::with_id("quit_app", "Quit UsageSC")
         .build(app)
         .map_err(|e| e.to_string())?;
 
-    let menu = MenuBuilder::new(app)
-        .item(&summary_item)
-        .separator()
-        .item(&window_item)
-        .item(&sync_item)
-        .separator()
-        .item(&open_item)
-        .item(&sync_now_item)
-        .separator()
-        .item(&autostart_item)
-        .item(&quit_item)
-        .build()
-        .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    let (menu, summary_item, window_item, sync_item) = {
+        let menu = MenuBuilder::new(app)
+            .item(&open_item)
+            .item(&sync_now_item)
+            .separator()
+            .item(&autostart_item)
+            .item(&quit_item)
+            .build()
+            .map_err(|e| e.to_string())?;
+        (menu, None, None, None)
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    let (menu, summary_item, window_item, sync_item) = {
+        let summary_item = MenuItemBuilder::with_id("tray_summary", "UsageSC · Today $0.00 / 0 tokens")
+            .enabled(false)
+            .build(app)
+            .map_err(|e| e.to_string())?;
+        let window_item = MenuItemBuilder::with_id("tray_window", "5h window: idle")
+            .enabled(false)
+            .build(app)
+            .map_err(|e| e.to_string())?;
+        let sync_item = MenuItemBuilder::with_id("tray_sync", "Sync: Local only")
+            .enabled(false)
+            .build(app)
+            .map_err(|e| e.to_string())?;
+        let menu = MenuBuilder::new(app)
+            .item(&summary_item)
+            .separator()
+            .item(&window_item)
+            .item(&sync_item)
+            .separator()
+            .item(&open_item)
+            .item(&sync_now_item)
+            .separator()
+            .item(&autostart_item)
+            .item(&quit_item)
+            .build()
+            .map_err(|e| e.to_string())?;
+        (menu, Some(summary_item), Some(window_item), Some(sync_item))
+    };
 
     let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))
         .map_err(|e| format!("Invalid tray icon PNG: {e}"))?;
@@ -150,12 +166,13 @@ pub fn init_tray(app: &AppHandle) -> Result<(), String> {
 
     TrayIconBuilder::with_id("main-tray")
         .icon(icon)
-        .tooltip("usagesc")
+        .tooltip("UsageSC")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open_dashboard" => {
-                let _ = window::open_or_focus_main(app);
+                window::close_tray_popover(app);
+                let _ = window::open_or_focus_main(app, None);
             }
             "sync_now" => {
                 let app_handle = app.clone();
@@ -185,14 +202,7 @@ pub fn init_tray(app: &AppHandle) -> Result<(), String> {
                 }
             }
             "quit_app" => {
-                let state = app.state::<AppState>();
-                state.quitting.store(true, Ordering::SeqCst);
-                if let Ok(mut guard) = state.sidecar.lock() {
-                    if let Some(mut handle) = guard.take() {
-                        handle.shutdown();
-                    }
-                }
-                app.exit(0);
+                crate::quit_application(app);
             }
             _ => {}
         })
@@ -200,10 +210,19 @@ pub fn init_tray(app: &AppHandle) -> Result<(), String> {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
+                rect,
                 ..
             } = event
             {
-                let _ = window::open_or_focus_main(tray.app_handle());
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = window::toggle_tray_popover(tray.app_handle(), rect);
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = rect;
+                    let _ = window::open_or_focus_main(tray.app_handle(), None);
+                }
             }
         })
         .build(app)
@@ -227,9 +246,15 @@ pub async fn refresh_tray_summary(app: &AppHandle) {
     let (line1, line2, line3) = format_tray_lines(&summary);
     if let Ok(guard) = state.tray_items.lock() {
         if let Some(handles) = guard.as_ref() {
-            let _ = handles.summary_item.set_text(&line1);
-            let _ = handles.window_item.set_text(&line2);
-            let _ = handles.sync_item.set_text(&line3);
+            if let Some(item) = handles.summary_item.as_ref() {
+                let _ = item.set_text(&line1);
+            }
+            if let Some(item) = handles.window_item.as_ref() {
+                let _ = item.set_text(&line2);
+            }
+            if let Some(item) = handles.sync_item.as_ref() {
+                let _ = item.set_text(&line3);
+            }
         }
     }
     if let Some(tray) = app.tray_by_id("main-tray") {
@@ -257,7 +282,7 @@ mod tests {
             sync_status: "synced".to_string(),
         };
         let (l1, l2, l3) = format_tray_lines(&active);
-        assert_eq!(l1, "usagesc · Today $3.42~ / 1.84M tokens");
+        assert_eq!(l1, "UsageSC · Today $3.42~ / 1.84M tokens");
         assert_eq!(l2, "5h window: 420.0K (2h 14m left)");
         assert_eq!(l3, "Sync: synced (github)");
 
@@ -272,7 +297,7 @@ mod tests {
             sync_status: "disabled".to_string(),
         };
         let (c1, c2, c3) = format_tray_lines(&idle_cny);
-        assert_eq!(c1, "usagesc · Today ¥0.00 / 512 tokens");
+        assert_eq!(c1, "UsageSC · Today ¥0.00 / 512 tokens");
         assert_eq!(c2, "5h window: idle");
         assert_eq!(c3, "Sync: Local only");
     }
