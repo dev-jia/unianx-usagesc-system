@@ -58,6 +58,29 @@
 
 ---
 
+## 下载与安装
+
+预编译桌面端安装包发布在 [GitHub Releases](https://github.com/dev-jia/unianx-usagesc-system/releases)，当前提供 Windows（x64 `.exe`）、macOS（Apple Silicon `arm64` `.dmg`）与 Linux（x64 `.AppImage` / `.deb`）。
+
+### macOS（Apple Silicon）首次运行放行
+
+1. 下载 `*_aarch64.dmg`，打开后将 `usagesc.app` 拖入「应用程序」（`/Applications`）。
+2. 由于当前未接入付费 Apple Developer 官方代码签名与公证（仅内置 Ad-hoc 签名），浏览器下载的 `.dmg` 会附带系统隔离属性 `com.apple.quarantine`。在 Apple Silicon 与 macOS 15+ 上直接启动通常会提示**「“usagesc”已损坏，无法打开」**（且 macOS 15 已移除右键「打开」绕过），这并非安装包损坏。
+3. 在终端执行以下命令清除隔离标记后即可正常打开：
+
+```bash
+xattr -dr com.apple.quarantine /Applications/usagesc.app
+```
+
+> 采用 Ad-hoc 签名时，后续版本升级可能导致 macOS 钥匙串（Keychain）再次请求凭据访问授权，属正常现象。
+
+### Windows / Linux 说明
+
+- **Windows**：SmartScreen 提示时选择「更多信息」→「仍要运行」。
+- **Linux**：AppImage 在 Ubuntu 24.04+ 需先安装 `libfuse2t64`（`sudo apt install libfuse2t64`），`.deb` 安装包无此要求。
+
+---
+
 ## 本地构建前置条件（后续编码阶段）
 
 进入实际编码前，目标开发机需具备以下工具链（当前实测 `Node v22.21.0` 已就绪，其余环境配置详见 [docs/05-roadmap.md](./docs/05-roadmap.md)）：

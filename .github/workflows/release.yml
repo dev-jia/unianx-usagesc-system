@@ -151,6 +151,59 @@ jobs:
         run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
         working-directory: apps/desktop
 
+      - name: Verify macOS bundle signature
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          bundle_dir="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
+          app_path="$bundle_dir/macos/usagesc.app"
+
+          for required in \
+            "$app_path" \
+            "$app_path/Contents/MacOS/usagesc-desktop" \
+            "$app_path/Contents/MacOS/usagesc" \
+            "$app_path/Contents/_CodeSignature/CodeResources"
+          do
+            if [ ! -e "$required" ]; then
+              echo "::error::Missing expected macOS bundle entry: $required"
+              exit 1
+            fi
+          done
+
+          main_archs="$(lipo -archs "$app_path/Contents/MacOS/usagesc-desktop")"
+          sidecar_archs="$(lipo -archs "$app_path/Contents/MacOS/usagesc")"
+          echo "Main binary archs: $main_archs"
+          echo "Sidecar binary archs: $sidecar_archs"
+          if [ "$main_archs" != "arm64" ] || [ "$sidecar_archs" != "arm64" ]; then
+            echo "::error::Unexpected binary architecture (expected arm64): main=$main_archs sidecar=$sidecar_archs"
+            exit 1
+          fi
+
+          codesign --verify --deep --strict --verbose=2 "$app_path"
+          codesign --verify --strict --verbose=2 "$app_path/Contents/MacOS/usagesc"
+          codesign -dvv "$app_path" 2>&1
+
+          dmg_list=()
+          while IFS= read -r dmg; do
+            [ -n "$dmg" ] && dmg_list+=("$dmg")
+          done < <(find "$bundle_dir/dmg" -maxdepth 1 -type f -name '*.dmg' ! -name 'rw.*' | sort)
+          if [ "${#dmg_list[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly 1 DMG in $bundle_dir/dmg, found ${#dmg_list[@]}"
+            exit 1
+          fi
+          dmg_path="${dmg_list[0]}"
+
+          mnt="$(mktemp -d)"
+          cleanup() {
+            if [ -n "${mnt:-}" ]; then
+              hdiutil detach "$mnt" -quiet 2>/dev/null || hdiutil detach -force "$mnt" -quiet 2>/dev/null || true
+              rm -rf "$mnt"
+            fi
+          }
+          trap cleanup EXIT
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg_path"
+          codesign --verify --deep --strict --verbose=2 "$mnt/usagesc.app"
+
       - name: Collect artifacts (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -159,7 +212,16 @@ jobs:
           $bundleDir = "apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
           New-Item -ItemType Directory -Force -Path dist, dist/cli | Out-Null
           foreach ($b in '${{ matrix.bundles }}'.Split(',')) {
-            Get-ChildItem "$bundleDir/$b" -File | Copy-Item -Destination dist/
+            $pattern = switch ($b) {
+              'nsis' { '*.exe' }
+              'msi' { '*.msi' }
+              default { throw "Unsupported Windows bundle type: $b" }
+            }
+            $files = @(Get-ChildItem "$bundleDir/$b" -File -Filter $pattern)
+            if ($files.Count -eq 0) {
+              throw "No $pattern artifacts found under $bundleDir/$b"
+            }
+            $files | Copy-Item -Destination dist/
           }
           Copy-Item "apps/desktop/src-tauri/binaries/usagesc-${{ matrix.target }}.exe" dist/cli/usagesc.exe
           Compress-Archive -Path dist/cli/usagesc.exe -DestinationPath "dist/usagesc_${env:USAGESC_VERSION}_${{ matrix.cli_os }}_${{ matrix.cli_arch }}.zip"
@@ -173,7 +235,38 @@ jobs:
           bundle_dir="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
           mkdir -p dist/cli
           for b in $(printf '%s' '${{ matrix.bundles }}' | tr ',' ' '); do
-            find "$bundle_dir/$b" -maxdepth 1 -type f -exec cp {} dist/ \;
+            matched=0
+            case "$b" in
+              dmg)
+                while IFS= read -r f; do
+                  [ -n "$f" ] || continue
+                  cp "$f" dist/
+                  matched=1
+                done < <(find "$bundle_dir/$b" -maxdepth 1 -type f -name '*.dmg' ! -name 'rw.*')
+                ;;
+              appimage)
+                while IFS= read -r f; do
+                  [ -n "$f" ] || continue
+                  cp "$f" dist/
+                  matched=1
+                done < <(find "$bundle_dir/$b" -maxdepth 1 -type f -name '*.AppImage')
+                ;;
+              deb)
+                while IFS= read -r f; do
+                  [ -n "$f" ] || continue
+                  cp "$f" dist/
+                  matched=1
+                done < <(find "$bundle_dir/$b" -maxdepth 1 -type f -name '*.deb')
+                ;;
+              *)
+                echo "::error::Unsupported Unix bundle type: $b"
+                exit 1
+                ;;
+            esac
+            if [ "$matched" -eq 0 ]; then
+              echo "::error::No artifacts matched for bundle type '$b' under $bundle_dir/$b"
+              exit 1
+            fi
           done
           cp "apps/desktop/src-tauri/binaries/usagesc-${{ matrix.target }}" dist/cli/usagesc
           tar -czf "dist/usagesc_${USAGESC_VERSION}_${{ matrix.cli_os }}_${{ matrix.cli_arch }}.tar.gz" -C dist/cli usagesc
@@ -227,10 +320,13 @@ jobs:
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           set -euo pipefail
-          notes='> 本版本**未做代码签名与公证**，首次运行需要手动放行：
-          > - Windows：SmartScreen 提示时选择「更多信息」→「仍要运行」。
-          > - macOS：把 usagesc 拖进「应用程序」后执行 `xattr -dr com.apple.quarantine /Applications/usagesc.app`，或右键选择「打开」。
-          > - Linux：AppImage 需要 `libfuse2t64`（Ubuntu 24.04+：`sudo apt install libfuse2t64`），deb 无此要求。'
+          notes="$(cat <<'EOF'
+          > 本版本**未做官方代码签名与公证**（macOS 安装包已做 Ad-hoc 签名，目前仅支持 Apple Silicon / M 系列芯片），首次运行需要手动放行：
+          > - **macOS（Apple Silicon）**：将 `usagesc.app` 拖入「应用程序」后，若打开提示**「“usagesc”已损坏，无法打开」**（系 macOS Gatekeeper 对浏览器下载的未公证应用附带了 `com.apple.quarantine` 隔离标记，并非包体损坏），请在终端执行 `xattr -dr com.apple.quarantine /Applications/usagesc.app` 后重新打开。
+          > - **Windows**：SmartScreen 提示时选择「更多信息」→「仍要运行」。
+          > - **Linux**：AppImage 需要 `libfuse2t64`（Ubuntu 24.04+：`sudo apt install libfuse2t64`），deb 无此要求。
+          EOF
+          )"
           args=(release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --title "$TAG" --notes "$notes")
           if [ "$PRERELEASE" = "true" ]; then
             args+=(--prerelease)
