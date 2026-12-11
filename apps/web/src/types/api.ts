@@ -249,6 +249,9 @@ export interface PricingResponse {
   cny_rate: number
   rates: PricingRate[]
   overrides: PricingOverride[]
+  source?: string
+  updated_at_ms?: number
+  file_path?: string
 }
 
 export interface BudgetRule {

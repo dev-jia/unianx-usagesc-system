@@ -60,6 +60,8 @@ const syncDraft = reactive<SyncConfig>({
 const currencyDraft = ref<CurrencyCode>(appState.currency)
 const cnyRateDraft = ref(appState.cnyRate)
 const rates = ref<PricingRate[]>([])
+const pricingSource = ref<string>('litellm')
+const pricingUpdatedAtMS = ref<number>(0)
 const overridesDraft = ref<PricingOverride[]>([])
 const budgetsDraft = ref<BudgetRule[]>([])
 const savingKey = ref('')
@@ -136,6 +138,8 @@ async function loadAllSettings() {
     currencyDraft.value = pricing.currency
     cnyRateDraft.value = pricing.cny_rate
     rates.value = pricing.rates
+    pricingSource.value = pricing.source || 'litellm'
+    pricingUpdatedAtMS.value = pricing.updated_at_ms ?? 0
     overridesDraft.value = pricing.overrides.map((o) => ({ ...o }))
     budgetsDraft.value = budgets.map((b) => ({ ...b }))
   } catch (err) {
@@ -343,11 +347,12 @@ async function onSaveExchangeRate(nextRate: number) {
   }
 }
 
-async function onUpdateRemotePricing(src: 'modelsdev' | 'litellm') {
-  savingKey.value = `pricing:${src}`
+async function onUpdateRemotePricing() {
+  savingKey.value = 'pricing:litellm'
   try {
-    const res = await getActiveAdapter().updatePricing(src)
+    const res = await getActiveAdapter().updatePricing()
     pushToast(t('settings.pricingUpdatedToast', { n: res.updated }), 'success')
+    appState.refreshVersion++
     await loadAllSettings()
   } catch (err) {
     pushToast(t('settings.errorToast', { msg: err instanceof Error ? err.message : 'failed' }), 'error')
@@ -355,6 +360,19 @@ async function onUpdateRemotePricing(src: 'modelsdev' | 'litellm') {
     savingKey.value = ''
   }
 }
+
+const pricingStatusText = computed(() => {
+  if (pricingSource.value === 'builtin') {
+    return t('settings.pricingStatusBuiltin', { n: rates.value.length })
+  }
+  if (pricingUpdatedAtMS.value > 0) {
+    return t('settings.pricingStatusLiteLLM', {
+      n: rates.value.length,
+      time: formatShortTime(pricingUpdatedAtMS.value, locale.value),
+    })
+  }
+  return t('settings.pricingStatusLiteLLMNoTime', { n: rates.value.length })
+})
 
 function addOverrideRow() {
   overridesDraft.value.push({ tool: '*', model_pattern: 'deepseek-*', multiplier: 1.0, priority: 10 })
@@ -996,10 +1014,7 @@ async function onTestConnect() {
           </p>
         </div>
         <div class="flex items-center gap-1.5">
-          <button type="button" class="ds-btn" :disabled="savingKey === 'pricing:modelsdev'" @click="onUpdateRemotePricing('modelsdev')">
-            {{ t('settings.updateModelsDev') }}
-          </button>
-          <button type="button" class="ds-btn" :disabled="savingKey === 'pricing:litellm'" @click="onUpdateRemotePricing('litellm')">
+          <button type="button" class="ds-btn" :disabled="savingKey === 'pricing:litellm'" @click="onUpdateRemotePricing()">
             {{ t('settings.updateLiteLLM') }}
           </button>
         </div>
@@ -1027,7 +1042,7 @@ async function onTestConnect() {
 
       <div class="flex items-center justify-between pt-1">
         <span class="text-[11px] font-mono-num" style="color: var(--ds-gray-700)">
-          {{ t('settings.builtinRatesCount', { n: rates.length }) }}
+          {{ pricingStatusText }}
         </span>
         <button type="button" class="ds-btn ds-btn-primary" :disabled="savingKey === 'pricing:save'" @click="onSavePricing">
           {{ t('settings.savePricing') }}

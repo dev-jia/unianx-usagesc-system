@@ -139,10 +139,9 @@ func TestAllFiveCollectorsAndIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	rates, _ := pricing.BuiltinRates()
-	_ = st.SeedPricingRates(ctx, rates)
+	cat := pricing.NewCatalog(dataDir)
 
-	mgr := collector.NewManager(st, cfg,
+	mgr := collector.NewManager(st, cfg, cat,
 		claudecode.New(),
 		codex.New(),
 		gemini.New(),
@@ -304,13 +303,7 @@ func TestAntigravityAndMiniMaxCodeCollectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	rates, err := pricing.BuiltinRates()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.SeedPricingRates(ctx, rates); err != nil {
-		t.Fatal(err)
-	}
+	cat := pricing.NewCatalog(tmp)
 
 	cfg, err := config.DefaultConfig()
 	if err != nil {
@@ -321,7 +314,7 @@ func TestAntigravityAndMiniMaxCodeCollectors(t *testing.T) {
 	cfg.Collectors["antigravity"] = config.CollectorConfig{Enabled: true, CustomPaths: []string{filepath.Join(tmp, "ag")}}
 	cfg.Collectors["minimaxcode"] = config.CollectorConfig{Enabled: true, CustomPaths: []string{filepath.Join(tmp, "minimax")}}
 
-	mgr := collector.NewManager(st, cfg, antigravity.New(), minimaxcode.New())
+	mgr := collector.NewManager(st, cfg, cat, antigravity.New(), minimaxcode.New())
 	if _, _, err := mgr.ScanAll(ctx); err != nil {
 		t.Fatal(err)
 	}

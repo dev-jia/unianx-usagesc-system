@@ -85,47 +85,6 @@ func TestStoreIdempotentUpsertWindowAndBudgets(t *testing.T) {
 	}
 }
 
-func TestSeedPricingRatesIncremental(t *testing.T) {
-	ctx := context.Background()
-	st, err := Open(filepath.Join(t.TempDir(), "rates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-
-	// Simulate an existing DB with a remotely-updated claude rate.
-	err = st.UpsertPricingRates(ctx, []model.PricingRate{
-		{ModelPattern: "claude-sonnet-4-5", Provider: "anthropic", InputPer1M: 9.99, OutputPer1M: 19.99, Source: "remote"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Re-seeding built-ins must add new models without overwriting existing remote rates.
-	err = st.SeedPricingRates(ctx, []model.PricingRate{
-		{ModelPattern: "claude-sonnet-4-5", Provider: "anthropic", InputPer1M: 3.0, OutputPer1M: 15.0, Source: "builtin"},
-		{ModelPattern: "minimax-m2.5", Provider: "minimax", InputPer1M: 0.3, OutputPer1M: 1.2, Source: "builtin"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	rates, err := st.ListPricingRates(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	byModel := make(map[string]model.PricingRate, len(rates))
-	for _, r := range rates {
-		byModel[r.ModelPattern] = r
-	}
-	if byModel["claude-sonnet-4-5"].InputPer1M != 9.99 || byModel["claude-sonnet-4-5"].Source != "remote" {
-		t.Fatalf("remote rate was overwritten: %+v", byModel["claude-sonnet-4-5"])
-	}
-	if byModel["minimax-m2.5"].InputPer1M != 0.3 || byModel["minimax-m2.5"].Provider != "minimax" {
-		t.Fatalf("new builtin rate was not seeded: %+v", byModel["minimax-m2.5"])
-	}
-}
-
 func TestGetSessionsDeviceFilter(t *testing.T) {
 	ctx := context.Background()
 	st, err := Open(filepath.Join(t.TempDir(), "sessions.db"))
@@ -177,7 +136,7 @@ func TestGetSessionsDeviceFilter(t *testing.T) {
 	}
 }
 
-func TestRepairAndRecomputeEventCosts(t *testing.T) {
+func TestRecomputeEventCosts(t *testing.T) {
 	ctx := context.Background()
 	st, err := Open(filepath.Join(t.TempDir(), "recompute.db"))
 	if err != nil {
@@ -185,12 +144,6 @@ func TestRepairAndRecomputeEventCosts(t *testing.T) {
 	}
 	defer st.Close()
 
-	// Seed a corrupted $0 rate and insert a Codex event with $0 cost.
-	if err := st.SeedPricingRates(ctx, []model.PricingRate{
-		{ModelPattern: "gpt-5-codex", Provider: "openai", InputPer1M: 0, OutputPer1M: 0, Source: "modelsdev"},
-	}); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Now()
 	if _, err := st.UpsertEvents(ctx, []model.UsageEvent{
 		{
@@ -207,19 +160,30 @@ func TestRepairAndRecomputeEventCosts(t *testing.T) {
 			OutputTokens:    100_000,
 			ComputedCostUSD: 0,
 		},
+		{
+			DeviceID:        "dev-1",
+			Tool:            "codex",
+			ExternalID:      "codex-nonzero-1",
+			TimestampMS:     now.UnixMilli(),
+			MonthKey:        now.UTC().Format("2006-01"),
+			DayKey:          now.Format("2006-01-02"),
+			SessionIDHash:   "h2",
+			Model:           "gpt-5-codex",
+			Provider:        "openai",
+			InputTokens:     1_000_000,
+			OutputTokens:    100_000,
+			ComputedCostUSD: 5.0,
+		},
 	}, true); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := st.RepairZeroPricingRates(ctx, []model.PricingRate{
-		{ModelPattern: "gpt-5-codex", Provider: "openai", InputPer1M: 1.25, OutputPer1M: 10.0, Source: "builtin"},
-	}); err != nil {
-		t.Fatal(err)
+	calc := func(ev model.UsageEvent) float64 {
+		return float64(ev.InputTokens)/1e6*1.25 + float64(ev.OutputTokens)/1e6*10.0
 	}
 
-	repairedCount, err := st.RecomputeEventCosts(ctx, func(ev model.UsageEvent) float64 {
-		return float64(ev.InputTokens)/1e6*1.25 + float64(ev.OutputTokens)/1e6*10.0
-	}, true)
+	// onlyZero=true updates only the $0 event without touching the $5 event.
+	repairedCount, err := st.RecomputeEventCosts(ctx, calc, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +195,23 @@ func TestRepairAndRecomputeEventCosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ov.TotalCostUSD < 2.24 || ov.TotalCostUSD > 2.26 {
-		t.Fatalf("recomputed codex cost = %f, want 2.25", ov.TotalCostUSD)
+	if ov.TotalCostUSD < 7.24 || ov.TotalCostUSD > 7.26 {
+		t.Fatalf("onlyZero recomputed codex cost = %f, want 7.25", ov.TotalCostUSD)
+	}
+
+	// onlyZero=false updates the non-zero event as well.
+	allCount, err := st.RecomputeEventCosts(ctx, calc, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allCount != 1 {
+		t.Fatalf("allCount = %d, want 1", allCount)
+	}
+	ovAll, err := st.GetOverview(ctx, model.QueryFilter{Tool: "codex", IncludeEst: true}, "USD", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ovAll.TotalCostUSD < 4.49 || ovAll.TotalCostUSD > 4.51 {
+		t.Fatalf("full recomputed codex cost = %f, want 4.50", ovAll.TotalCostUSD)
 	}
 }

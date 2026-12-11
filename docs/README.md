@@ -28,7 +28,7 @@
 | **ADR-06** | 目标运行平台 | **Win / macOS / Linux 桌面 + Linux/WSL 无头 CLI 守护** | 无头服务器直接跑 Go CLI/Daemon，多设备通过 WebDAV / Git 同步后在各自桌面端或终端查看，不再维护静态 Web 面板。 |
 | **ADR-07** | 跨端同步架构 | **无服务端同步（纯个人多设备 `device` 维度，不含 `member` 维度）**；首发支持 **WebDAV** + **GitHub/Gitea 私有仓** | 零服务器运维成本；按 `devices/<device_id>/` 分片使任意多台设备并发同步天然零写冲突。 |
 | **ADR-08** | 隐私与加密 | **脱敏事件级元数据 + 可选 E2EE（PBKDF2-SHA256 + AES-256-GCM）** | 不上传 Prompt 与绝对路径；单次事件元数据经 gzip 后体积极小，基于 Go 标准库与 `x/crypto` 实现零 CGO 跨平台确定性加解密。 |
-| **ADR-09** | 定价与币种 | **内置快照 + 可选拉取开源定价库（LiteLLM / models.dev）+ 自定义单价/倍率 + USD/CNY 切换** | 离线可用且能跟进新模型发布；自定义倍率覆盖中转站、折扣或等效订阅价值换算需求。 |
+| **ADR-09** | 定价与币种 | **固定本地单一 `<data_dir>/pricing.json`（仅 LiteLLM，冷启动自动校验并整体原子替换）+ 内置快照兜底 + 自定义倍率 + USD/CNY** | 消除历史多源残留，离线可用且每次启动自动同步最新 LiteLLM 费率；自定义倍率覆盖中转站、折扣或等效订阅价值换算需求。 |
 | **ADR-10** | 统计视图与输出 | 多维看板、会话与缓存剖析、5h 滑动窗口、预算原生通知、CLI `statusline`、**Vercel 风格分享卡片图（PNG/SVG）** | 聚焦高频个人用量分析与极简分享，明确**不包含** CSV/JSON 表格导出，保持功能聚焦。 |
 | **ADR-11** | 前端技术与视觉 | **Vue 3 + TS + Vite + Tailwind CSS v4**，严格遵循 `vercel.com/design.md` & `design.dark.md`，中英双语 i18n | `DataAdapter` 隔离真实本地 `LocalGoAdapter` 与离线 `DemoAdapter`，自定义轻量 SVG 严控桌面端包体与 WebView 内存占用。 |
 | **ADR-12** | 采集与同步调度 | **60 秒轻量增量轮询（开窗/CLI 即时刷新）+ 15 分钟有变更时远端批量同步** | 轮询基于 `mtime/size/byte_offset` 几乎零 CPU，避免 Windows 目录监听占用句柄及 GitHub 提交噪音。 |

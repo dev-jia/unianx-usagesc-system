@@ -35,6 +35,7 @@ type Server struct {
 	dataDir   string
 	store     *store.Store
 	collector *collector.Manager
+	pricing   *pricing.Catalog
 	broker    *Broker
 	startedAt time.Time
 	token     string
@@ -51,7 +52,10 @@ type Server struct {
 	storageFactory func(model.SyncConfig, syncpkg.Secrets) (syncpkg.SyncStorage, error)
 }
 
-func NewServer(dataDir string, st *store.Store, cfg *config.Config, col *collector.Manager, token string) *Server {
+func NewServer(dataDir string, st *store.Store, cfg *config.Config, col *collector.Manager, cat *pricing.Catalog, token string) *Server {
+	if cat == nil {
+		cat = pricing.NewCatalog(dataDir)
+	}
 	secrets, err := config.LoadSecrets(dataDir)
 	if err != nil || secrets == nil {
 		secrets = make(map[string]string)
@@ -72,6 +76,7 @@ func NewServer(dataDir string, st *store.Store, cfg *config.Config, col *collect
 		dataDir:        dataDir,
 		store:          st,
 		collector:      col,
+		pricing:        cat,
 		cfg:            cfg,
 		broker:         NewBroker(),
 		startedAt:      time.Now(),
@@ -299,11 +304,7 @@ func (s *Server) handleUpdateCollector(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetPricing(w http.ResponseWriter, r *http.Request) {
-	rates, err := s.store.ListPricingRates(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
-	}
+	snap := s.pricing.Snapshot()
 	overrides, err := s.store.ListPricingOverrides(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
@@ -311,10 +312,13 @@ func (s *Server) handleGetPricing(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.getCfg()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"currency":  cfg.Currency,
-		"cny_rate":  cfg.CNYRate,
-		"rates":     rates,
-		"overrides": overrides,
+		"currency":      cfg.Currency,
+		"cny_rate":      cfg.CNYRate,
+		"rates":         snap.Rates,
+		"overrides":     overrides,
+		"source":        snap.Source,
+		"updated_at_ms": snap.UpdatedAtMS,
+		"file_path":     snap.FilePath,
 	})
 }
 
@@ -323,20 +327,27 @@ func (s *Server) handleUpdatePricing(w http.ResponseWriter, r *http.Request) {
 		Source string `json:"source"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	if body.Source == "" {
-		body.Source = "modelsdev"
+	src := strings.ToLower(strings.TrimSpace(body.Source))
+	if src != "" && src != "litellm" {
+		writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("unsupported pricing source %q (only litellm is supported)", body.Source))
+		return
 	}
-	rates, err := pricing.FetchRemoteRates(r.Context(), body.Source)
+	snap, err := s.pricing.RefreshFromLiteLLM(r.Context())
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "pricing_fetch_error", err.Error())
 		return
 	}
-	if err := s.store.UpsertPricingRates(r.Context(), rates); err != nil {
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
-		return
-	}
 	s.recomputeCosts(r.Context(), false)
-	writeJSON(w, http.StatusOK, map[string]any{"updated": len(rates), "source": body.Source})
+	s.broker.Publish("pricing_updated", map[string]any{
+		"updated":       len(snap.Rates),
+		"source":        snap.Source,
+		"updated_at_ms": snap.UpdatedAtMS,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"updated":       len(snap.Rates),
+		"source":        snap.Source,
+		"updated_at_ms": snap.UpdatedAtMS,
+	})
 }
 
 func (s *Server) handlePutPricingOverrides(w http.ResponseWriter, r *http.Request) {
@@ -370,8 +381,8 @@ func (s *Server) handlePutPricingOverrides(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) recomputeCosts(ctx context.Context, onlyZero bool) {
-	rates, err := s.store.ListPricingRates(ctx)
-	if err != nil || len(rates) == 0 {
+	rates := s.pricing.Rates()
+	if len(rates) == 0 {
 		return
 	}
 	overrides, _ := s.store.ListPricingOverrides(ctx)
@@ -517,6 +528,7 @@ func (s *Server) runRemoteSync(ctx context.Context, push, pull, force bool) (syn
 	eng := &syncpkg.Engine{
 		Store:   s.store,
 		Config:  &cfgCopy,
+		Pricing: s.pricing,
 		Storage: st,
 		Secrets: sec,
 	}
@@ -758,7 +770,7 @@ type DaemonOptions struct {
 }
 
 // RunDaemon starts the low-memory HTTP server and 60s incremental polling loop.
-func RunDaemon(ctx context.Context, dataDir string, st *store.Store, cfg *config.Config, col *collector.Manager, opts DaemonOptions) error {
+func RunDaemon(ctx context.Context, dataDir string, st *store.Store, cfg *config.Config, col *collector.Manager, cat *pricing.Catalog, opts DaemonOptions) error {
 	// Low memory runtime tuning per architecture budget (~20-35 MB idle RSS).
 	debug.SetMemoryLimit(24 << 20)
 	debug.SetGCPercent(50)
@@ -774,7 +786,7 @@ func RunDaemon(ctx context.Context, dataDir string, st *store.Store, cfg *config
 		}
 	}
 
-	srv := NewServer(dataDir, st, cfg, col, token)
+	srv := NewServer(dataDir, st, cfg, col, cat, token)
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", opts.Port))
 	if err != nil {
 		return err
@@ -862,6 +874,22 @@ func RunDaemon(ctx context.Context, dataDir string, st *store.Store, cfg *config
 	}
 	line, _ := json.Marshal(handshake)
 	fmt.Println(string(line))
+
+	// Cold-start async LiteLLM pricing refresh (non-blocking; repairs $0 events only).
+	go func() {
+		updCtx, updCancel := context.WithTimeout(runCtx, 30*time.Second)
+		defer updCancel()
+		snap, err := srv.pricing.RefreshFromLiteLLM(updCtx)
+		if err != nil {
+			return
+		}
+		srv.recomputeCosts(runCtx, true)
+		srv.broker.Publish("pricing_updated", map[string]any{
+			"updated":       len(snap.Rates),
+			"source":        snap.Source,
+			"updated_at_ms": snap.UpdatedAtMS,
+		})
+	}()
 
 	errCh := make(chan error, 1)
 	go func() {

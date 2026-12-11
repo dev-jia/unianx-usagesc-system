@@ -58,7 +58,7 @@ node -v; pnpm -v; go version; rustc --version; cargo --version
   - `antigravity`（扫描 `transcript.jsonl`，排除 `transcript_full.jsonl`）
   - `minimaxcode`（JSONL + SQLite WAL 双源扫描并按 `msg_id` 去重）
   - `ide`（Cline / Roo Code 精确解析；Cursor / Copilot Chat 精确优先 + 可选 `char_heuristic_v1` 估算并标 `is_estimated=1`）
-- [x] 构建内嵌模型定价快照 + LiteLLM / models.dev 在线更新器 + 自定义倍率/币种（USD/CNY）。
+- [x] 构建单一本地 `<data_dir>/pricing.json`（仅 LiteLLM，冷启动自动校验后整体原子替换）+ 内置兜底快照 + 自定义倍率/币种（USD/CNY）。
 - [x] 实现 5 小时滚动窗口切分器与预算阈值检查器。
 - [x] 实现本地 HTTP API v1（含 `127.0.0.1` + Bearer Token + Host 校验）与 `daemon --managed --port 0 --stdin-watchdog`。
 - [x] 实现完整 CLI 子命令：`stats` / `daily` / `sessions` / `window` / `statusline`（含 `--period`） / `pricing update` / `doctor` / `config`。

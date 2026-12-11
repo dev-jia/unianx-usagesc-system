@@ -1,7 +1,12 @@
 package pricing
 
 import (
+	"context"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -145,26 +150,32 @@ func TestTolerantRemoteParsersAndProxy(t *testing.T) {
 		t.Fatalf("unexpected litellm rates: %+v", lmRates)
 	}
 
-	// models.dev response with non-object provider block and string prices.
-	mdBody := []byte(`{
-		"metadata": "ignore-me",
-		"minimax": {
-			"id": "minimax",
-			"models": {
-				"MiniMax-M2.5": {
-					"id": "MiniMax-M2.5",
-					"cost": {"input": "0.3", "output": 1.2, "cache_read": "0.03"}
-				},
-				"broken": "string-model"
-			}
+	// LiteLLM deterministic priority: unprefixed primary model beats aggregator/cloud-hosted entries.
+	litellmPriorityBody := []byte(`{
+		"bedrock/gpt-5": {
+			"litellm_provider": "bedrock",
+			"input_cost_per_token": 0.000009,
+			"output_cost_per_token": 0.00009
+		},
+		"openrouter/openai/gpt-5": {
+			"litellm_provider": "openrouter",
+			"input_cost_per_token": 0.000005,
+			"output_cost_per_token": 0.00005
+		},
+		"gpt-5": {
+			"litellm_provider": "openai",
+			"input_cost_per_token": 0.00000125,
+			"output_cost_per_token": 0.00001
+		},
+		"azure/gpt-5": {
+			"litellm_provider": "azure",
+			"input_cost_per_token": 0.000008,
+			"output_cost_per_token": 0.00008
 		}
 	}`)
-	mdRates, err := parseModelsDevJSON(mdBody, now)
-	if err != nil {
-		t.Fatalf("parseModelsDevJSON failed: %v", err)
-	}
-	if len(mdRates) != 1 || mdRates[0].ModelPattern != "minimax-m2.5" || !almostEqual(mdRates[0].OutputPer1M, 1.2) {
-		t.Fatalf("unexpected modelsdev rates: %+v", mdRates)
+	prioRates, err := parseLiteLLMJSON(litellmPriorityBody, now)
+	if err != nil || len(prioRates) != 1 || !almostEqual(prioRates[0].InputPer1M, 1.25) || prioRates[0].Provider != "openai" {
+		t.Fatalf("expected unprefixed primary rate $1.25/openai to win, got err=%v %+v", err, prioRates)
 	}
 
 	// Proxy string parsing
@@ -173,26 +184,6 @@ func TestTolerantRemoteParsersAndProxy(t *testing.T) {
 	}
 	if got := parseWindowsProxyServer("127.0.0.1:10809", "https"); got != "127.0.0.1:10809" {
 		t.Fatalf("proxy simple parse = %q, want 127.0.0.1:10809", got)
-	}
-
-	// Skip zero-cost entries & prefer primary provider over aggregator in models.dev
-	mdZeroBody := []byte(`{
-		"nvidia": {
-			"id": "nvidia",
-			"models": {
-				"openai/gpt-5-codex": {"id": "openai/gpt-5-codex", "cost": {"input": 0, "output": 0}}
-			}
-		},
-		"openai": {
-			"id": "openai",
-			"models": {
-				"gpt-5-codex": {"id": "gpt-5-codex", "cost": {"input": 1.25, "output": 10.0}}
-			}
-		}
-	}`)
-	filtered, err := parseModelsDevJSON(mdZeroBody, now)
-	if err != nil || len(filtered) != 1 || !almostEqual(filtered[0].InputPer1M, 1.25) {
-		t.Fatalf("expected primary $1.25 rate preserved over zero entry, got err=%v %+v", err, filtered)
 	}
 
 	// Codex model normalization with relay prefix & effort tag + gpt-5.3-codex rate lookup
@@ -213,5 +204,60 @@ func TestTolerantRemoteParsersAndProxy(t *testing.T) {
 	})
 	if !almostEqual(codexCost, 2.25) {
 		t.Fatalf("codex family fallback cost = %f, want 2.25", codexCost)
+	}
+}
+
+func TestCatalogAtomicRefreshAndFallback(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Without pricing.json, catalog falls back to embedded builtin rates.
+	cat := NewCatalog(dir)
+	snap := cat.Snapshot()
+	if snap.Source != "builtin" || snap.UpdatedAtMS != 0 || len(snap.Rates) == 0 {
+		t.Fatalf("unexpected initial fallback snapshot: source=%q updated=%d len=%d", snap.Source, snap.UpdatedAtMS, len(snap.Rates))
+	}
+
+	// 2. RefreshFromLiteLLM fetches, validates, writes pricing.json, and replaces rates cleanly.
+	payload := `{"custom-only-model":{"litellm_provider":"openai","input_cost_per_token":0.000002,"output_cost_per_token":0.000006}}`
+	failMode := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failMode {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(payload))
+	}))
+	defer srv.Close()
+
+	cat.fetchURLs = []string{srv.URL}
+	cat.httpClient = srv.Client()
+
+	refreshed, err := cat.RefreshFromLiteLLM(context.Background())
+	if err != nil {
+		t.Fatalf("RefreshFromLiteLLM failed: %v", err)
+	}
+	if refreshed.Source != "litellm" || refreshed.UpdatedAtMS == 0 || len(refreshed.Rates) != 1 || refreshed.Rates[0].ModelPattern != "custom-only-model" {
+		t.Fatalf("unexpected refreshed snapshot: %+v", refreshed)
+	}
+
+	// Reopening from disk loads pricing.json directly without network.
+	reopened := NewCatalog(dir)
+	reSnap := reopened.Snapshot()
+	if reSnap.Source != "litellm" || len(reSnap.Rates) != 1 || reSnap.Rates[0].ModelPattern != "custom-only-model" {
+		t.Fatalf("reopened catalog did not load pricing.json cleanly: %+v", reSnap)
+	}
+
+	// 3. Failed refresh preserves existing pricing.json and active in-memory rates.
+	failMode = true
+	if _, err := cat.RefreshFromLiteLLM(context.Background()); err == nil {
+		t.Fatalf("expected RefreshFromLiteLLM to fail on HTTP 502")
+	}
+	afterFail := cat.Snapshot()
+	if afterFail.Source != "litellm" || len(afterFail.Rates) != 1 || afterFail.Rates[0].ModelPattern != "custom-only-model" {
+		t.Fatalf("in-memory rates corrupted after failed refresh: %+v", afterFail)
+	}
+	rawDisk, err := os.ReadFile(filepath.Join(dir, PricingFileName))
+	if err != nil || string(rawDisk) != payload {
+		t.Fatalf("on-disk pricing.json was altered after failed refresh: err=%v body=%q", err, string(rawDisk))
 	}
 }

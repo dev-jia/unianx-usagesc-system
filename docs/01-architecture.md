@@ -84,7 +84,7 @@ unianx-usagesc-system/
 │       │   └── ide/                   # cline, roocode, cursor, copilot
 │       ├── config/                    # 配置加载、路径解析、环境变量覆盖
 │       ├── crypto/                    # [Phase 4] PBKDF2-SHA256 + AES-256-GCM 二进制信封
-│       ├── pricing/                   # 内嵌定价快照、LiteLLM/models.dev 更新器、汇率/倍率
+│       ├── pricing/                   # 本地单一 LiteLLM pricing.json 目录、内置兜底快照、汇率/倍率
 │       ├── store/                     # SQLite DDL 迁移、查询聚合、5h 窗口、预算检查
 │       └── sync/                      # [Phase 4] SyncStorage 接口、WebDAV、GitHub、Gitea 适配器
 ├── apps/
@@ -217,7 +217,7 @@ Rust 层每 60 秒（或收到 SSE `tray_dirty` 推送时）请求 `/api/v1/tray
 | `usagesc window` | 查看当前与近期 5 小时滚动窗口消耗、速率（burn rate）及重置倒计时 | `--hours 5`, `--tool claudecode`, `--json` |
 | `usagesc sync` | 立即执行远端 Push/Pull 同步 | `--push-only`, `--pull-only`, `--dry-run`, `--verbose` |
 | `usagesc statusline` | 单行极简状态输出，供 Starship / tmux / Claude Code 状态栏嵌入（读取本地增量扫描缓存，毫秒级返回） | `--format claude\|tmux\|plain\|json`, `--currency` |
-| `usagesc pricing update` | 从开源定价库更新本地模型价格快照并展示变更模型 | `--source litellm\|modelsdev`, `--dry-run` |
+| `usagesc pricing update` | 从 LiteLLM 拉取并校验后整体原子替换本地 `pricing.json` | `--dry-run` |
 | `usagesc doctor` | 诊断各 AI 工具日志路径探测结果、OpenCode WAL 可读性、同步连通性与 E2EE 密钥状态 | `--json` |
 | `usagesc config` | 查看或修改基础配置（如开启某工具估算、设置设备名称、切换币种） | `get`, `set`, `list` |
 

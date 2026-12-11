@@ -39,7 +39,7 @@ export interface DataAdapter {
   getCollectorsStatus(): Promise<CollectorStatus[]>
   updateCollector(tool: string, cfg: CollectorConfigUpdate): Promise<void>
   getPricing(): Promise<PricingResponse>
-  updatePricing(source: 'modelsdev' | 'litellm'): Promise<{ updated: number; source: string }>
+  updatePricing(): Promise<{ updated: number; source: string; updated_at_ms?: number }>
   putPricingOverrides(payload: {
     currency?: string
     cny_rate?: number

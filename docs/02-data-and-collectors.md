@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS sync_shard_state (
     PRIMARY KEY (device_id, month_key)
 );
 
--- 6. 模型定价基准表（内置快照 + 在线开源定价库更新）
+-- 6. [已废弃] 历史模型定价表（现改为由 <data_dir>/pricing.json 单一 LiteLLM 文件驱动，仅保留 DDL 以兼容旧库）
 CREATE TABLE IF NOT EXISTS pricing_rates (
     model_pattern       TEXT PRIMARY KEY,    -- 精确模型名或前缀通配
     provider            TEXT NOT NULL DEFAULT '',
@@ -111,7 +111,7 @@ CREATE TABLE IF NOT EXISTS pricing_rates (
     cache_read_per_1m   REAL NOT NULL DEFAULT 0.0,
     cache_write_per_1m  REAL NOT NULL DEFAULT 0.0,
     reasoning_per_1m    REAL NOT NULL DEFAULT 0.0,
-    source              TEXT NOT NULL DEFAULT 'builtin', -- builtin / litellm / modelsdev
+    source              TEXT NOT NULL DEFAULT 'builtin', -- builtin / litellm
     updated_at_ms       INTEGER NOT NULL
 );
 
@@ -320,18 +320,19 @@ type Collector interface {
 1. **用户自定义覆写 (`pricing_overrides`)**：按 `priority` 升序匹配 `(tool, model_pattern)`，支持：
    - **仅设倍率 `multiplier`**（典型场景：某 API 中转站 0.2 折、或按官方价换算订阅等效价值时设为 `1.0`）：在基准价格上整体乘以 `multiplier`。
    - **直接覆写单价**：显式指定 `input_per_1m` / `output_per_1m` 等分项单价，并叠加 `multiplier`。
-2. **标准定价表 (`pricing_rates`)**：
+2. **标准定价目录 (`<data_dir>/pricing.json`)**：
    - 模型名先经过规范化别名映射（如去掉日期后缀 `claude-sonnet-4-5-20250929` 优先精确匹配，未命中则去日期回退到 `claude-sonnet-4-5`）；
    - 按分项累加：
      $$\text{Cost}_{\text{USD}} = \frac{T_{\text{in}} \cdot P_{\text{in}} + (T_{\text{out}} + T_{\text{reason}}) \cdot P_{\text{out}} + T_{\text{cache\_r}} \cdot P_{\text{cache\_r}} + T_{\text{cache\_w}} \cdot P_{\text{cache\_w}}}{10^6}$$
      *(注：部分模型将 `reasoning_tokens` 单独计价或并入 `output_tokens`，由定价表字段统一表达；长上下文超过 200K 的模型支持可选阶梯加价系数。)*
 3. **日志原生费用回退 (`native_cost_usd`)**：当本地日志自带精确 `costUSD` 且模型未命中任何定价规则（例如全新刚发布模型）时，直接采用 `native_cost_usd`。
 
-### 4.2 内置快照与在线更新
+### 4.2 单一 LiteLLM 定价文件与冷启动自动更新
 
-- 二进制通过 `//go:embed pricing_snapshot.json` 内嵌一份最新开源模型价格快照，确保**完全离线环境下开箱即可计价**。
-- 支持通过 UI 按钮或 `usagesc pricing update` 从开源社区定价源（优先 `models.dev` API JSON 或 `LiteLLM model_prices_and_context_window.json`）拉取更新写入本地 `pricing_rates`；默认同时支持设置「每 24 小时自动静默检查更新（可关闭）」。
-- 支持 **USD / CNY** 双币种切换：内置默认参考汇率（如 `7.25`），允许用户自定义固定汇率或随定价更新一并刷新。
+- 固定使用本地 `<data_dir>/pricing.json` 存储 LiteLLM 原始 JSON；更新时先完整下载并校验解析出有效费率，再通过同目录临时文件 + `fsync` + `os.Rename` 整体原子替换旧文件与内存费率，避免历史多源数据残留或半截写入损坏。
+- 仅采用 **LiteLLM**（`model_prices_and_context_window.json`，保留 GitHub Raw + jsDelivr 镜像自动回退）：Go daemon 冷启动时在后台异步拉取一次，成功后仅补算历史上费用 `<= 0` 的事件；设置页按钮或 `usagesc pricing update` 手动触发时全量重算历史事件费用（仍保留 `pricing_overrides` 自定义倍率）。
+- 二进制通过 `//go:embed pricing_snapshot.json` 内嵌一份兜底快照：仅当本地尚无 `pricing.json`（或文件损坏）且尚未联网拉取成功时临时回退使用，不反向写入覆盖 `pricing.json`。
+- 支持 **USD / CNY** 双币种切换：内置默认参考汇率（如 `7.25`），允许用户自定义固定汇率。
 
 ---
 

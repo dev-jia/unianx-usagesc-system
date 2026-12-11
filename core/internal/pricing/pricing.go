@@ -9,14 +9,19 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/unianx/usagesc/core/internal/model"
 )
+
+const PricingFileName = "pricing.json"
 
 //go:embed pricing_snapshot.json
 var builtinSnapshotJSON []byte
@@ -253,7 +258,6 @@ func wildcardMatch(pattern, target string) bool {
 }
 
 const (
-	ModelsDevURL     = "https://models.dev/api.json"
 	LiteLLMURL       = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
 	LiteLLMMirrorURL = "https://cdn.jsdelivr.net/gh/BerriAI/litellm@main/model_prices_and_context_window.json"
 )
@@ -319,24 +323,91 @@ func fetchJSONBody(ctx context.Context, client *http.Client, targetURL string) (
 	return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 }
 
-// FetchRemoteRates downloads updated model pricing from models.dev or LiteLLM.
-func FetchRemoteRates(ctx context.Context, source string) ([]model.PricingRate, error) {
-	source = strings.ToLower(strings.TrimSpace(source))
-	if source == "" {
-		source = "modelsdev"
-	}
+// CatalogSnapshot captures a point-in-time view of the active pricing rates.
+type CatalogSnapshot struct {
+	Rates       []model.PricingRate
+	Source      string // "litellm" | "builtin"
+	UpdatedAtMS int64  // pricing.json mtime or last refresh time; 0 when using builtin fallback
+	FilePath    string
+}
 
-	var urls []string
-	switch source {
-	case "modelsdev":
-		urls = []string{ModelsDevURL}
-	case "litellm":
+// Catalog manages the single local LiteLLM pricing.json file and in-memory rates safely.
+type Catalog struct {
+	mu         sync.RWMutex
+	filePath   string
+	rates      []model.PricingRate
+	source     string
+	updatedAt  int64
+	fetchURLs  []string
+	httpClient *http.Client
+}
+
+// NewCatalog initializes a pricing catalog backed by <dataDir>/pricing.json,
+// falling back to the embedded snapshot when the file is absent or unreadable.
+func NewCatalog(dataDir string) *Catalog {
+	var filePath string
+	if strings.TrimSpace(dataDir) != "" {
+		filePath = filepath.Join(dataDir, PricingFileName)
+	}
+	c := &Catalog{
+		filePath:   filePath,
+		fetchURLs:  []string{LiteLLMURL, LiteLLMMirrorURL},
+		httpClient: newPricingHTTPClient(),
+	}
+	c.loadInitial()
+	return c
+}
+
+func (c *Catalog) loadInitial() {
+	if c.filePath != "" {
+		if info, err := os.Stat(c.filePath); err == nil && !info.IsDir() {
+			if body, rErr := os.ReadFile(c.filePath); rErr == nil {
+				mtimeMS := info.ModTime().UnixMilli()
+				if rates, pErr := parseLiteLLMJSON(body, mtimeMS); pErr == nil && len(rates) > 0 {
+					c.rates = rates
+					c.source = "litellm"
+					c.updatedAt = mtimeMS
+					return
+				}
+			}
+		}
+	}
+	rates, err := BuiltinRates()
+	if err == nil {
+		c.rates = rates
+	}
+	c.source = "builtin"
+	c.updatedAt = 0
+}
+
+// Snapshot returns a copy of the active pricing rates and source metadata.
+func (c *Catalog) Snapshot() CatalogSnapshot {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	copied := make([]model.PricingRate, len(c.rates))
+	copy(copied, c.rates)
+	return CatalogSnapshot{
+		Rates:       copied,
+		Source:      c.source,
+		UpdatedAtMS: c.updatedAt,
+		FilePath:    c.filePath,
+	}
+}
+
+// Rates returns a copy of the active pricing rates slice.
+func (c *Catalog) Rates() []model.PricingRate {
+	return c.Snapshot().Rates
+}
+
+func (c *Catalog) fetchLiteLLM(ctx context.Context) ([]byte, []model.PricingRate, int64, error) {
+	client := c.httpClient
+	if client == nil {
+		client = newPricingHTTPClient()
+	}
+	urls := c.fetchURLs
+	if len(urls) == 0 {
 		urls = []string{LiteLLMURL, LiteLLMMirrorURL}
-	default:
-		return nil, fmt.Errorf("unsupported pricing source %q (expected modelsdev or litellm)", source)
 	}
-
-	client := newPricingHTTPClient()
 	var body []byte
 	var lastErr error
 	for _, u := range urls {
@@ -349,86 +420,111 @@ func FetchRemoteRates(ctx context.Context, source string) ([]model.PricingRate, 
 		lastErr = err
 	}
 	if lastErr != nil {
-		return nil, fmt.Errorf("fetch %s: %w", source, lastErr)
+		return nil, nil, 0, fmt.Errorf("fetch litellm: %w", lastErr)
 	}
-
 	now := time.Now().UnixMilli()
-	if source == "modelsdev" {
-		return parseModelsDevJSON(body, now)
+	rates, err := parseLiteLLMJSON(body, now)
+	if err != nil {
+		return nil, nil, 0, err
 	}
-	return parseLiteLLMJSON(body, now)
+	return body, rates, now, nil
 }
 
-func parseModelsDevJSON(body []byte, now int64) ([]model.PricingRate, error) {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return nil, fmt.Errorf("decode models.dev json: %w", err)
+// RefreshFromLiteLLM downloads and validates LiteLLM pricing JSON first,
+// then atomically replaces <dataDir>/pricing.json and swaps the in-memory rates.
+func (c *Catalog) RefreshFromLiteLLM(ctx context.Context) (CatalogSnapshot, error) {
+	rawBody, rates, now, err := c.fetchLiteLLM(ctx)
+	if err != nil {
+		return CatalogSnapshot{}, err
 	}
-	dedup := make(map[string]model.PricingRate)
-	for provKey, provRaw := range raw {
-		var prov struct {
-			ID     string                     `json:"id"`
-			Models map[string]json.RawMessage `json:"models"`
-		}
-		if json.Unmarshal(provRaw, &prov) != nil || len(prov.Models) == 0 {
-			continue
-		}
-		for modKey, modRaw := range prov.Models {
-			var m struct {
-				ID   string `json:"id"`
-				Cost *struct {
-					Input      flexFloat64 `json:"input"`
-					Output     flexFloat64 `json:"output"`
-					CacheRead  flexFloat64 `json:"cache_read"`
-					CacheWrite flexFloat64 `json:"cache_write"`
-					Reasoning  flexFloat64 `json:"reasoning"`
-				} `json:"cost"`
-			}
-			if json.Unmarshal(modRaw, &m) != nil || m.Cost == nil {
-				continue
-			}
-			id := m.ID
-			if id == "" {
-				id = modKey
-			}
-			canon, p := NormalizeModel(id)
-			if p == "" {
-				p = provKey
-			}
-			inRate := float64(m.Cost.Input)
-			outRate := float64(m.Cost.Output)
-			if inRate == 0 && outRate == 0 {
-				continue
-			}
-			r := model.PricingRate{
-				ModelPattern:    canon,
-				Provider:        p,
-				InputPer1M:      inRate,
-				OutputPer1M:     outRate,
-				CacheReadPer1M:  float64(m.Cost.CacheRead),
-				CacheWritePer1M: float64(m.Cost.CacheWrite),
-				ReasoningPer1M:  float64(m.Cost.Reasoning),
-				Source:          "modelsdev",
-				UpdatedAtMS:     now,
-			}
-			if r.ReasoningPer1M == 0 {
-				r.ReasoningPer1M = r.OutputPer1M
-			}
-			// Prefer primary canonical provider rates over third-party aggregator duplicates.
-			if _, exists := dedup[canon]; !exists || provKey == p {
-				dedup[canon] = r
-			}
+	if c.filePath != "" {
+		if err := writeFileAtomic(c.filePath, rawBody); err != nil {
+			return CatalogSnapshot{}, fmt.Errorf("write %s: %w", c.filePath, err)
 		}
 	}
-	if len(dedup) == 0 {
-		return nil, fmt.Errorf("decode models.dev json: no valid pricing entries found")
+
+	c.mu.Lock()
+	c.rates = rates
+	c.source = "litellm"
+	c.updatedAt = now
+	copied := make([]model.PricingRate, len(c.rates))
+	copy(copied, c.rates)
+	filePath := c.filePath
+	c.mu.Unlock()
+
+	return CatalogSnapshot{
+		Rates:       copied,
+		Source:      "litellm",
+		UpdatedAtMS: now,
+		FilePath:    filePath,
+	}, nil
+}
+
+func writeFileAtomic(targetPath string, data []byte) error {
+	dir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
 	}
-	out := make([]model.PricingRate, 0, len(dedup))
-	for _, r := range dedup {
-		out = append(out, r)
+	tmp, err := os.CreateTemp(dir, "pricing-*.json.tmp")
+	if err != nil {
+		return err
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ModelPattern < out[j].ModelPattern })
-	return out, nil
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+// FetchLiteLLMRates downloads and parses LiteLLM pricing without mutating local files.
+func FetchLiteLLMRates(ctx context.Context) ([]model.PricingRate, error) {
+	cat := &Catalog{
+		fetchURLs:  []string{LiteLLMURL, LiteLLMMirrorURL},
+		httpClient: newPricingHTTPClient(),
+	}
+	_, rates, _, err := cat.fetchLiteLLM(ctx)
+	return rates, err
+}
+
+func isAggregatorProvider(prov string) bool {
+	switch strings.ToLower(strings.TrimSpace(prov)) {
+	case "azure", "azure_ai", "bedrock", "bedrock_converse", "vertex_ai", "vertex_ai-language-models",
+		"openrouter", "together_ai", "fireworks_ai", "perplexity", "anyscale", "deepinfra", "groq", "cloudflare":
+		return true
+	default:
+		return false
+	}
+}
+
+func liteLLMKeyScore(rawKey, canon, canonicalProvider, litellmProvider string) int {
+	lk := strings.ToLower(strings.TrimSpace(rawKey))
+	lp := strings.ToLower(strings.TrimSpace(litellmProvider))
+	if lk == canon && !isAggregatorProvider(lp) {
+		return 3
+	}
+	if canonicalProvider != "" && (strings.HasPrefix(lk, canonicalProvider+"/") || lp == canonicalProvider) {
+		return 2
+	}
+	return 1
 }
 
 func parseLiteLLMJSON(body []byte, now int64) ([]model.PricingRate, error) {
@@ -436,11 +532,21 @@ func parseLiteLLMJSON(body []byte, now int64) ([]model.PricingRate, error) {
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, fmt.Errorf("decode litellm json: %w", err)
 	}
-	dedup := make(map[string]model.PricingRate)
-	for k, entryRaw := range raw {
-		if k == "sample_spec" {
-			continue
+	keys := make([]string, 0, len(raw))
+	for k := range raw {
+		if k != "sample_spec" {
+			keys = append(keys, k)
 		}
+	}
+	sort.Strings(keys)
+
+	type scoredRate struct {
+		rate  model.PricingRate
+		score int
+	}
+	dedup := make(map[string]scoredRate)
+	for _, k := range keys {
+		entryRaw := raw[k]
 		var v struct {
 			Provider               string      `json:"litellm_provider"`
 			InputCostPerToken      flexFloat64 `json:"input_cost_per_token"`
@@ -457,10 +563,11 @@ func parseLiteLLMJSON(body []byte, now int64) ([]model.PricingRate, error) {
 			continue
 		}
 		canon, p := NormalizeModel(k)
+		score := liteLLMKeyScore(k, canon, p, v.Provider)
 		if p == "" {
 			p = v.Provider
 		}
-		dedup[canon] = model.PricingRate{
+		r := model.PricingRate{
 			ModelPattern:    canon,
 			Provider:        p,
 			InputPer1M:      inRate * 1_000_000,
@@ -471,13 +578,16 @@ func parseLiteLLMJSON(body []byte, now int64) ([]model.PricingRate, error) {
 			Source:          "litellm",
 			UpdatedAtMS:     now,
 		}
+		if prev, exists := dedup[canon]; !exists || score > prev.score {
+			dedup[canon] = scoredRate{rate: r, score: score}
+		}
 	}
 	if len(dedup) == 0 {
 		return nil, fmt.Errorf("decode litellm json: no valid pricing entries found")
 	}
 	out := make([]model.PricingRate, 0, len(dedup))
-	for _, r := range dedup {
-		out = append(out, r)
+	for _, item := range dedup {
+		out = append(out, item.rate)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ModelPattern < out[j].ModelPattern })
 	return out, nil

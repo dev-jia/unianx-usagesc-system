@@ -195,6 +195,7 @@ onMounted(async () => {
     if (
       ev.event === 'tray_dirty' ||
       ev.event === 'scan_completed' ||
+      ev.event === 'pricing_updated' ||
       ev.event === 'sync_state' ||
       ev.event === 'sync_error'
     ) {

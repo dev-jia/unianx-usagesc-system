@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS sync_shard_state (
     PRIMARY KEY (device_id, month_key)
 );
 
+-- Deprecated: standard model rates are now sourced from <data_dir>/pricing.json (kept for backward DB compatibility).
 CREATE TABLE IF NOT EXISTS pricing_rates (
     model_pattern       TEXT PRIMARY KEY,
     provider            TEXT NOT NULL DEFAULT '',

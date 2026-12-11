@@ -267,7 +267,7 @@ function startSseSubscription() {
   }
   if (appState.connectionMode !== 'live') return
   sseCleanup = liveAdapter.subscribeEvents((ev) => {
-    if (ev.event === 'scan_completed' || ev.event === 'tray_dirty') {
+    if (ev.event === 'scan_completed' || ev.event === 'tray_dirty' || ev.event === 'pricing_updated') {
       appState.lastUpdatedMS = Date.now()
       appState.refreshVersion++
     } else if (ev.event === 'sync_state') {

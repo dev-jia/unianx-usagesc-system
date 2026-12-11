@@ -305,10 +305,10 @@ export class LocalGoAdapter implements DataAdapter {
     }
   }
 
-  updatePricing(source: 'modelsdev' | 'litellm'): Promise<{ updated: number; source: string }> {
+  updatePricing(): Promise<{ updated: number; source: string; updated_at_ms?: number }> {
     return this.request('/api/v1/pricing/update', {
       method: 'POST',
-      body: JSON.stringify({ source }),
+      body: JSON.stringify({ source: 'litellm' }),
     })
   }
 

@@ -40,8 +40,9 @@ func TestAPISecurityAndEndpoints(t *testing.T) {
 	}
 	defer st.Close()
 
-	mgr := collector.NewManager(st, cfg, claudecode.New())
-	srv := NewServer(tmp, st, cfg, mgr, "secret-test-token")
+	cat := pricing.NewCatalog(tmp)
+	mgr := collector.NewManager(st, cfg, cat, claudecode.New())
+	srv := NewServer(tmp, st, cfg, mgr, cat, "secret-test-token")
 	h := srv.Router()
 
 	// 1. Health endpoint works without Bearer token on valid localhost Host
@@ -150,13 +151,7 @@ func TestPhase2DashboardAPIContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	rates, err := pricing.BuiltinRates()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.SeedPricingRates(ctx, rates); err != nil {
-		t.Fatal(err)
-	}
+	cat := pricing.NewCatalog(dataDir)
 	if err := st.UpsertDevice(ctx, model.Device{
 		DeviceID:   cfg.DeviceID,
 		DeviceName: cfg.DeviceName,
@@ -168,7 +163,7 @@ func TestPhase2DashboardAPIContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mgr := collector.NewManager(st, cfg, antigravity.New(), minimaxcode.New())
+	mgr := collector.NewManager(st, cfg, cat, antigravity.New(), minimaxcode.New())
 	ingested, _, err := mgr.ScanAll(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -177,7 +172,7 @@ func TestPhase2DashboardAPIContract(t *testing.T) {
 		t.Fatalf("expected 2 ingested fixture events, got %d", ingested)
 	}
 
-	srv := NewServer(dataDir, st, cfg, mgr, "phase2-token")
+	srv := NewServer(dataDir, st, cfg, mgr, cat, "phase2-token")
 	h := srv.Router()
 
 	doReq := func(method, path string, body []byte, origin string) *httptest.ResponseRecorder {
@@ -243,6 +238,23 @@ func TestPhase2DashboardAPIContract(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &js); err != nil {
 			t.Fatalf("GET %s invalid JSON: %v", path, err)
 		}
+	}
+
+	// Check pricing metadata fields & reject deprecated modelsdev source.
+	prRec := doReq(http.MethodGet, "/api/v1/pricing", nil, "")
+	if prRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/pricing failed: %d", prRec.Code)
+	}
+	var prBody map[string]any
+	if err := json.Unmarshal(prRec.Body.Bytes(), &prBody); err != nil {
+		t.Fatal(err)
+	}
+	if prBody["source"] != "builtin" {
+		t.Fatalf("expected initial pricing source builtin, got %v", prBody["source"])
+	}
+	badSrcRec := doReq(http.MethodPost, "/api/v1/pricing/update", []byte(`{"source":"modelsdev"}`), "")
+	if badSrcRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for modelsdev source, got %d: %s", badSrcRec.Code, badSrcRec.Body.String())
 	}
 
 	// 4. Write endpoints from Phase 2 Settings view
@@ -331,8 +343,7 @@ func TestPhase4SyncAPIContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	rates, _ := pricing.BuiltinRates()
-	_ = st.SeedPricingRates(ctx, rates)
+	cat := pricing.NewCatalog(tmp)
 	_ = st.UpsertDevice(ctx, model.Device{DeviceID: cfg.DeviceID, DeviceName: cfg.DeviceName, IsLocal: true})
 
 	now := time.Now().UTC()
@@ -346,8 +357,8 @@ func TestPhase4SyncAPIContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mgr := collector.NewManager(st, cfg, claudecode.New())
-	srv := NewServer(tmp, st, cfg, mgr, "phase4-token")
+	mgr := collector.NewManager(st, cfg, cat, claudecode.New())
+	srv := NewServer(tmp, st, cfg, mgr, cat, "phase4-token")
 	mockStore := &apiMockSyncStorage{files: map[string][]byte{}}
 	srv.storageFactory = func(sc model.SyncConfig, sec syncpkg.Secrets) (syncpkg.SyncStorage, error) {
 		if sec.Token != "secret-pass" {

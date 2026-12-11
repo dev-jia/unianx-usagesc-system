@@ -34,6 +34,7 @@ type appRuntime struct {
 	dataDir   string
 	cfg       *config.Config
 	store     *store.Store
+	pricing   *pricing.Catalog
 	collector *collector.Manager
 }
 
@@ -50,17 +51,13 @@ func openRuntime(ctx context.Context, dataDirOverride string, runScan bool) (*ap
 	if err != nil {
 		return nil, err
 	}
-	rates, err := pricing.BuiltinRates()
-	if err == nil {
-		_ = st.SeedPricingRates(ctx, rates)
-		_ = st.RepairZeroPricingRates(ctx, rates)
-	}
-	if dbRates, rErr := st.ListPricingRates(ctx); rErr == nil && len(dbRates) > 0 {
+	cat := pricing.NewCatalog(dir)
+	if rates := cat.Rates(); len(rates) > 0 {
 		overrides, _ := st.ListPricingOverrides(ctx)
-		eng := pricing.NewEngine(dbRates, overrides)
+		eng := pricing.NewEngine(rates, overrides)
 		_, _ = st.RecomputeEventCosts(ctx, eng.CalculateCostUSD, true)
 	}
-	mgr := collector.NewManager(st, cfg,
+	mgr := collector.NewManager(st, cfg, cat,
 		claudecode.New(),
 		codex.New(),
 		gemini.New(),
@@ -79,6 +76,7 @@ func openRuntime(ctx context.Context, dataDirOverride string, runScan bool) (*ap
 		dataDir:   dir,
 		cfg:       cfg,
 		store:     st,
+		pricing:   cat,
 		collector: mgr,
 	}, nil
 }
@@ -150,7 +148,7 @@ func main() {
 				return err
 			}
 			defer rt.close()
-			return api.RunDaemon(ctx, rt.dataDir, rt.store, rt.cfg, rt.collector, api.DaemonOptions{
+			return api.RunDaemon(ctx, rt.dataDir, rt.store, rt.cfg, rt.collector, rt.pricing, api.DaemonOptions{
 				Port:          daemonPort,
 				Managed:       daemonManaged,
 				StdinWatchdog: daemonWatchdog,
@@ -486,13 +484,10 @@ func main() {
 
 	// 8. pricing
 	pricingCmd := &cobra.Command{Use: "pricing", Short: "Inspect or update model pricing rates"}
-	var (
-		prSource string
-		prDryRun bool
-	)
+	var prDryRun bool
 	pricingUpdateCmd := &cobra.Command{
 		Use:   "update",
-		Short: "Fetch latest model rates from models.dev or LiteLLM",
+		Short: "Fetch latest model rates from LiteLLM and replace local pricing.json",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 			rt, err := openRuntime(ctx, flagDataDir, false)
@@ -500,28 +495,44 @@ func main() {
 				return err
 			}
 			defer rt.close()
-			rates, err := pricing.FetchRemoteRates(ctx, prSource)
+			if prDryRun {
+				rates, err := pricing.FetchLiteLLMRates(ctx)
+				if err != nil {
+					return err
+				}
+				if flagJSON {
+					printJSON(map[string]any{"source": "litellm", "count": len(rates), "dry_run": true})
+					return nil
+				}
+				fmt.Printf("Fetched %d model rates from LiteLLM (dry_run=true)\n", len(rates))
+				return nil
+			}
+			snap, err := rt.pricing.RefreshFromLiteLLM(ctx)
 			if err != nil {
 				return err
 			}
-			if !prDryRun {
-				if err := rt.store.UpsertPricingRates(ctx, rates); err != nil {
-					return err
-				}
-			}
+			overrides, _ := rt.store.ListPricingOverrides(ctx)
+			eng := pricing.NewEngine(snap.Rates, overrides)
+			recomputed, _ := rt.store.RecomputeEventCosts(ctx, eng.CalculateCostUSD, false)
 			if flagJSON {
-				printJSON(map[string]any{"source": prSource, "count": len(rates), "dry_run": prDryRun})
+				printJSON(map[string]any{
+					"source":        snap.Source,
+					"count":         len(snap.Rates),
+					"updated_at_ms": snap.UpdatedAtMS,
+					"file_path":     snap.FilePath,
+					"recomputed":    recomputed,
+					"dry_run":       false,
+				})
 				return nil
 			}
-			fmt.Printf("Fetched %d model rates from %s (dry_run=%v)\n", len(rates), prSource, prDryRun)
+			fmt.Printf("Updated %s with %d LiteLLM model rates (recomputed %d events)\n", snap.FilePath, len(snap.Rates), recomputed)
 			return nil
 		},
 	}
-	pricingUpdateCmd.Flags().StringVar(&prSource, "source", "modelsdev", "Pricing source (modelsdev|litellm)")
-	pricingUpdateCmd.Flags().BoolVar(&prDryRun, "dry-run", false, "Fetch without saving to SQLite")
+	pricingUpdateCmd.Flags().BoolVar(&prDryRun, "dry-run", false, "Fetch without replacing pricing.json")
 	pricingListCmd := &cobra.Command{
 		Use:   "list",
-		Short: "List cached model pricing rates",
+		Short: "List active model pricing rates",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 			rt, err := openRuntime(ctx, flagDataDir, false)
@@ -529,17 +540,19 @@ func main() {
 				return err
 			}
 			defer rt.close()
-			rates, err := rt.store.ListPricingRates(ctx)
-			if err != nil {
-				return err
-			}
+			snap := rt.pricing.Snapshot()
 			if flagJSON {
-				printJSON(map[string]any{"items": rates})
+				printJSON(map[string]any{
+					"source":        snap.Source,
+					"updated_at_ms": snap.UpdatedAtMS,
+					"file_path":     snap.FilePath,
+					"items":         snap.Rates,
+				})
 				return nil
 			}
 			tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 			fmt.Fprintln(tw, "MODEL\tPROVIDER\tIN/1M\tOUT/1M\tCACHE_R/1M\tSOURCE")
-			for _, r := range rates {
+			for _, r := range snap.Rates {
 				fmt.Fprintf(tw, "%s\t%s\t$%.3f\t$%.3f\t$%.3f\t%s\n", r.ModelPattern, r.Provider, r.InputPer1M, r.OutputPer1M, r.CacheReadPer1M, r.Source)
 			}
 			return tw.Flush()
@@ -629,6 +642,7 @@ func main() {
 			eng := &syncpkg.Engine{
 				Store:   rt.store,
 				Config:  rt.cfg,
+				Pricing: rt.pricing,
 				Storage: storage,
 				Secrets: sec,
 			}
@@ -674,7 +688,7 @@ func main() {
 			defer rt.close()
 			statuses := rt.collector.Statuses()
 			totalEvents, _ := rt.store.TotalEventCount(ctx)
-			rates, _ := rt.store.ListPricingRates(ctx)
+			snap := rt.pricing.Snapshot()
 			dirtyMonths, _ := rt.store.DirtyMonthsCount(ctx)
 			lastSynced, _ := rt.store.GetLastSyncedMS(ctx)
 			secMap, _ := config.LoadSecrets(rt.dataDir)
@@ -707,13 +721,16 @@ func main() {
 
 			if flagJSON {
 				printJSON(map[string]any{
-					"data_dir":     rt.dataDir,
-					"device_id":    rt.cfg.DeviceID,
-					"device_name":  rt.cfg.DeviceName,
-					"total_events": totalEvents,
-					"pricing_cnt":  len(rates),
-					"sync":         syncDiag,
-					"collectors":   statuses,
+					"data_dir":              rt.dataDir,
+					"device_id":             rt.cfg.DeviceID,
+					"device_name":           rt.cfg.DeviceName,
+					"total_events":          totalEvents,
+					"pricing_cnt":           len(snap.Rates),
+					"pricing_source":        snap.Source,
+					"pricing_file":          snap.FilePath,
+					"pricing_updated_at_ms": snap.UpdatedAtMS,
+					"sync":                  syncDiag,
+					"collectors":            statuses,
 				})
 				return nil
 			}
@@ -721,7 +738,7 @@ func main() {
 			fmt.Printf("  Data Dir:     %s\n", rt.dataDir)
 			fmt.Printf("  Device:       %s (%s)\n", rt.cfg.DeviceName, rt.cfg.DeviceID)
 			fmt.Printf("  DB Events:    %d\n", totalEvents)
-			fmt.Printf("  Pricing Rows: %d\n", len(rates))
+			fmt.Printf("  Pricing:      %d rates (%s · %s)\n", len(snap.Rates), snap.Source, snap.FilePath)
 			fmt.Printf("  Sync:         provider=%s, e2ee=%v, dirty=%d, token=%v\n\n",
 				rt.cfg.Sync.Provider, rt.cfg.Sync.E2EEEnabled, dirtyMonths, secMap["sync_token"] != "")
 			if doctorCheckSync {

@@ -276,6 +276,7 @@ function eventTokens(e: UsageEvent): number {
 export class DemoAdapter implements DataAdapter {
   readonly mode = 'demo' as const
   private seed: DemoSeed
+  private pricingUpdatedAtMS = Date.now() - 300_000
 
   constructor() {
     this.seed = buildDemoSeed()
@@ -695,11 +696,15 @@ export class DemoAdapter implements DataAdapter {
       cny_rate: this.seed.cnyRate,
       rates: this.seed.rates,
       overrides: [...this.seed.overrides],
+      source: 'litellm',
+      updated_at_ms: this.pricingUpdatedAtMS,
+      file_path: '~/.config/usagesc/pricing.json',
     }
   }
 
-  async updatePricing(source: 'modelsdev' | 'litellm'): Promise<{ updated: number; source: string }> {
-    return { updated: this.seed.rates.length, source }
+  async updatePricing(): Promise<{ updated: number; source: string; updated_at_ms?: number }> {
+    this.pricingUpdatedAtMS = Date.now()
+    return { updated: this.seed.rates.length, source: 'litellm', updated_at_ms: this.pricingUpdatedAtMS }
   }
 
   async putPricingOverrides(payload: { currency?: string; cny_rate?: number; overrides: PricingOverride[] }): Promise<void> {

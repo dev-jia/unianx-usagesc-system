@@ -22,6 +22,7 @@ import (
 type Engine struct {
 	Store            *store.Store
 	Config           *config.Config
+	Pricing          *pricing.Catalog
 	Storage          SyncStorage
 	Secrets          Secrets
 	PBKDF2Iterations uint32 // Defaults to crypto.DefaultIterations (600,000) when 0.
@@ -303,9 +304,11 @@ func (e *Engine) pull(ctx context.Context, opts Options, report *Report) error {
 		return err
 	}
 
-	rates, err := e.Store.ListPricingRates(ctx)
-	if err != nil {
-		return err
+	var rates []model.PricingRate
+	if e.Pricing != nil {
+		rates = e.Pricing.Rates()
+	} else {
+		rates, _ = pricing.BuiltinRates()
 	}
 	overrides, err := e.Store.ListPricingOverrides(ctx)
 	if err != nil {

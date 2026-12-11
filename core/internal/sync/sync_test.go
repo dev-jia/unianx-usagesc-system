@@ -23,7 +23,6 @@ import (
 	"github.com/unianx/usagesc/core/internal/config"
 	"github.com/unianx/usagesc/core/internal/crypto"
 	"github.com/unianx/usagesc/core/internal/model"
-	"github.com/unianx/usagesc/core/internal/pricing"
 	"github.com/unianx/usagesc/core/internal/store"
 )
 
@@ -147,13 +146,6 @@ func openTestDeviceStore(t *testing.T, id, name string) (*store.Store, *config.C
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	rates, err := pricing.BuiltinRates()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.SeedPricingRates(context.Background(), rates); err != nil {
-		t.Fatal(err)
-	}
 	if err := st.UpsertDevice(context.Background(), model.Device{
 		DeviceID: id, DeviceName: name, OS: "linux", Arch: "amd64", IsLocal: true, LastSeenMS: time.Now().UnixMilli(),
 	}); err != nil {

@@ -90,16 +90,6 @@ func (s *Store) GetOverview(ctx context.Context, f model.QueryFilter, currency s
 	// Estimate cache savings using ~90% discount vs regular input rate (~$2.5/1M baseline heuristic when exact rate varies).
 	var cacheSavedUSD float64
 	if crTok > 0 {
-		saveQuery := fmt.Sprintf(`
-			SELECT COALESCE(SUM(
-				(e.cache_read_tokens / 1000000.0) * MAX(COALESCE(p.input_per_1m - p.cache_read_per_1m, 2.0), 0)
-			), 0)
-			FROM usage_events e
-			LEFT JOIN pricing_rates p ON p.model_pattern = e.model
-			WHERE %s
-		`, strings.ReplaceAll(where, "timestamp_ms", "e.timestamp_ms"))
-		// Keep unambiguous column names when joined.
-		_ = saveQuery
 		cacheSavedUSD = (float64(crTok) / 1_000_000.0) * 2.25
 	}
 

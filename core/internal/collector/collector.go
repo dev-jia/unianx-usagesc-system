@@ -48,16 +48,21 @@ type Collector interface {
 type Manager struct {
 	store      *store.Store
 	cfg        *config.Config
+	pricing    *pricing.Catalog
 	collectors []Collector
 	mu         sync.RWMutex
 	statuses   map[string]model.CollectorStatus
 	scanning   bool
 }
 
-func NewManager(st *store.Store, cfg *config.Config, cols ...Collector) *Manager {
+func NewManager(st *store.Store, cfg *config.Config, cat *pricing.Catalog, cols ...Collector) *Manager {
+	if cat == nil {
+		cat = pricing.NewCatalog("")
+	}
 	m := &Manager{
 		store:      st,
 		cfg:        cfg,
+		pricing:    cat,
 		collectors: cols,
 		statuses:   make(map[string]model.CollectorStatus, len(cols)),
 	}
@@ -106,8 +111,8 @@ func (m *Manager) ScanAll(ctx context.Context) (int, []model.BudgetAlert, error)
 	}()
 
 	// Refresh pricing engine for cost computation.
-	rates, err := m.store.ListPricingRates(ctx)
-	if err != nil || len(rates) == 0 {
+	rates := m.pricing.Rates()
+	if len(rates) == 0 {
 		rates, _ = pricing.BuiltinRates()
 	}
 	overrides, _ := m.store.ListPricingOverrides(ctx)
