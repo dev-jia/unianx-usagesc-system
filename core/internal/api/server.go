@@ -28,7 +28,8 @@ import (
 	syncpkg "github.com/unianx/usagesc/core/internal/sync"
 )
 
-const Version = "0.1.0"
+// Version 由 scripts/build-sidecar.mjs 通过 -ldflags -X 注入；未注入时退回下面的默认值。
+var Version = "0.1.0"
 
 type Server struct {
 	dataDir   string

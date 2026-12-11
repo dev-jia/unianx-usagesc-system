@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -75,8 +75,29 @@ if (!env.GOTMPDIR) {
 mkdirSync(env.GOCACHE, { recursive: true })
 mkdirSync(env.GOTMPDIR, { recursive: true })
 
-console.log(`[build-sidecar] Building ${outName} with CGO_ENABLED=0...`)
-execFileSync(goBin, ['build', '-trimpath', '-ldflags=-s -w', '-o', outPath, './cmd/usagesc'], {
+const versionPackage = 'github.com/unianx/usagesc/core/internal/api'
+
+function resolveVersion() {
+  const fromEnv = (process.env.USAGESC_VERSION ?? '').trim()
+  if (fromEnv) return fromEnv
+  try {
+    const conf = JSON.parse(readFileSync(join(rootDir, 'apps', 'desktop', 'src-tauri', 'tauri.conf.json'), 'utf8'))
+    const fromConf = typeof conf.version === 'string' ? conf.version.trim() : ''
+    if (fromConf) return fromConf
+  } catch {
+    // 读不到配置就退回 Go 源码里的默认版本号
+  }
+  return ''
+}
+
+const version = resolveVersion()
+const ldflags = ['-s', '-w']
+if (version) {
+  ldflags.push(`-X ${versionPackage}.Version=${version}`)
+}
+
+console.log(`[build-sidecar] Building ${outName} with CGO_ENABLED=0${version ? ` (version ${version})` : ''}...`)
+execFileSync(goBin, ['build', '-trimpath', `-ldflags=${ldflags.join(' ')}`, '-o', outPath, './cmd/usagesc'], {
   cwd: coreDir,
   env,
   stdio: 'inherit',
