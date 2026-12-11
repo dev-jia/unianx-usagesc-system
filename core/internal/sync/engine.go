@@ -73,6 +73,14 @@ func (e *Engine) push(ctx context.Context, opts Options, report *Report) error {
 	localID := e.Config.DeviceID
 	devPrefix := "devices/" + localID + "/"
 
+	if !opts.DryRun {
+		if re, ok := e.Storage.(RootEnsurer); ok {
+			if err := re.EnsureRoot(ctx); err != nil {
+				return fmt.Errorf("ensure remote root: %w", err)
+			}
+		}
+	}
+
 	// Inspect remote state for this device (ignore ErrNotFound on first push).
 	needSchemaVersion := false
 	if _, _, _, err := e.Storage.GetFile(ctx, "schema_version.json", ""); errors.Is(err, ErrNotFound) {

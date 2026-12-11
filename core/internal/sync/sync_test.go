@@ -701,3 +701,134 @@ func TestGiteaBatchAndSequentialFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestWebDAVHTTP409MissingRootAndEnsureRoot(t *testing.T) {
+	var mu sync.Mutex
+	dirs := map[string]bool{"/dav/": true}
+	files := map[string][]byte{}
+	var mkcolRootCount atomic.Int32
+
+	parentDir := func(p string) string {
+		trimmed := strings.TrimSuffix(p, "/")
+		idx := strings.LastIndex(trimmed, "/")
+		if idx <= 0 {
+			return "/"
+		}
+		return trimmed[:idx+1]
+	}
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method {
+		case "PROPFIND":
+			if !dirs[p] {
+				// Simulate Nutstore/Alist returning 409 when parent/target collection does not exist yet.
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<D:multistatus xmlns:D="DAV:"></D:multistatus>`))
+		case "MKCOL":
+			col := p
+			if !strings.HasSuffix(col, "/") {
+				col += "/"
+			}
+			if col == "/dav/usagesc/" {
+				mkcolRootCount.Add(1)
+			}
+			if !dirs[parentDir(col)] {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			if dirs[col] {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			dirs[col] = true
+			w.WriteHeader(http.StatusCreated)
+		case http.MethodGet:
+			if !dirs[parentDir(p)] {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			b, ok := files[p]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(b)
+		case http.MethodPut:
+			if !dirs[parentDir(p)] {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			files[p] = body
+			w.WriteHeader(http.StatusCreated)
+		case http.MethodDelete:
+			if !dirs[parentDir(p)] {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			delete(files, p)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+
+	st, err := NewWebDAVStorage(model.SyncConfig{
+		Provider: "webdav",
+		Endpoint: "https://dav.example.test/dav",
+		RootPath: "usagesc",
+	}, Secrets{Username: "alice", Token: "app-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.httpClient = newHandlerHTTPClient(handler)
+	st.minInterval = 0
+
+	ctx := context.Background()
+	// Before root directory exists, 409 responses on read/list should be treated as missing/empty.
+	devs, err := st.ListDevices(ctx)
+	if err != nil || len(devs) != 0 {
+		t.Fatalf("ListDevices on 409 root: devs=%v err=%v", devs, err)
+	}
+	if _, _, _, err := st.GetFile(ctx, "schema_version.json", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetFile on 409 root expected ErrNotFound, got %v", err)
+	}
+	if err := st.PutBatch(ctx, "", []BatchFile{{Path: "devices/dev-missing/old.txt", Delete: true}}); err != nil {
+		t.Fatalf("PutBatch delete on 409 dir should succeed, got %v", err)
+	}
+
+	// Full engine push + pull should call EnsureRoot before probing schema_version.json and succeed.
+	storeA, cfgA := openTestDeviceStore(t, "dev-w409", "win-box")
+	ts := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC).UnixMilli()
+	if _, err := storeA.UpsertEvents(ctx, []model.UsageEvent{{
+		DeviceID: "dev-w409", Tool: "claudecode", ExternalID: "w-1", TimestampMS: ts,
+		MonthKey: "2026-12", DayKey: "2026-12-11", SessionIDHash: "s1",
+		ProjectTag: "proj", Model: "claude-sonnet-4-5", Provider: "anthropic",
+		InputTokens: 100, OutputTokens: 50, ComputedCostUSD: 0.001,
+	}}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := &Engine{Store: storeA, Config: cfgA, Storage: st}
+	rep, err := eng.Sync(ctx, Options{Push: true, Pull: true})
+	if err != nil {
+		t.Fatalf("Engine.Sync against 409 WebDAV root failed: %v", err)
+	}
+	if mkcolRootCount.Load() == 0 {
+		t.Fatalf("expected EnsureRoot to MKCOL /dav/usagesc/")
+	}
+	if rep.PushedShards != 1 {
+		t.Fatalf("expected 1 pushed shard, got %+v", rep)
+	}
+	if _, ok := files["/dav/usagesc/schema_version.json"]; !ok {
+		t.Fatalf("expected schema_version.json to be uploaded")
+	}
+}

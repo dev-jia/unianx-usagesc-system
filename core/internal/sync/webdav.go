@@ -167,6 +167,10 @@ func (w *WebDAVStorage) TestConnection(ctx context.Context) error {
 	return nil
 }
 
+func (w *WebDAVStorage) EnsureRoot(ctx context.Context) error {
+	return w.ensureFullDir(ctx, w.rootPath)
+}
+
 func (w *WebDAVStorage) ensureFullDir(ctx context.Context, fullDir string) error {
 	fullDir = strings.Trim(fullDir, "/")
 	if fullDir == "" || fullDir == "." {
@@ -234,7 +238,7 @@ func (w *WebDAVStorage) ListDevices(ctx context.Context) ([]string, error) {
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return nil, ErrAuthFailed
 	}
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusConflict {
 		return nil, nil
 	}
 	if resp.StatusCode != http.StatusMultiStatus && resp.StatusCode != http.StatusOK {
@@ -266,7 +270,7 @@ func (w *WebDAVStorage) GetFile(ctx context.Context, relPath string, ifNoneMatch
 	switch resp.StatusCode {
 	case http.StatusNotModified:
 		return nil, etag, true, nil
-	case http.StatusNotFound:
+	case http.StatusNotFound, http.StatusConflict:
 		return nil, "", false, ErrNotFound
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return nil, "", false, ErrAuthFailed
@@ -294,7 +298,7 @@ func (w *WebDAVStorage) PutBatch(ctx context.Context, _ string, files []BatchFil
 			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 				return ErrAuthFailed
 			}
-			if resp.StatusCode >= 400 && resp.StatusCode != http.StatusNotFound {
+			if resp.StatusCode >= 400 && resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusConflict {
 				return fmt.Errorf("webdav DELETE %s returned HTTP %d", f.Path, resp.StatusCode)
 			}
 			continue

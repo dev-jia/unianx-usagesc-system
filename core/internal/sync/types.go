@@ -32,6 +32,12 @@ type SyncStorage interface {
 	PutBatch(ctx context.Context, commitMsg string, files []BatchFile) error
 }
 
+// RootEnsurer may be implemented by storage backends (such as WebDAV) that require
+// remote root collections to exist before probing files during push.
+type RootEnsurer interface {
+	EnsureRoot(ctx context.Context) error
+}
+
 type SchemaVersionDoc struct {
 	Version int `json:"version"`
 }
