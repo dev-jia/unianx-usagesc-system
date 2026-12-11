@@ -159,7 +159,7 @@ jobs:
           $bundleDir = "apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
           New-Item -ItemType Directory -Force -Path dist, dist/cli | Out-Null
           foreach ($b in '${{ matrix.bundles }}'.Split(',')) {
-            Copy-Item "$bundleDir/$b/*" dist/
+            Get-ChildItem "$bundleDir/$b" -File | Copy-Item -Destination dist/
           }
           Copy-Item "apps/desktop/src-tauri/binaries/usagesc-${{ matrix.target }}.exe" dist/cli/usagesc.exe
           Compress-Archive -Path dist/cli/usagesc.exe -DestinationPath "dist/usagesc_${env:USAGESC_VERSION}_${{ matrix.cli_os }}_${{ matrix.cli_arch }}.zip"
@@ -173,7 +173,7 @@ jobs:
           bundle_dir="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
           mkdir -p dist/cli
           for b in $(printf '%s' '${{ matrix.bundles }}' | tr ',' ' '); do
-            cp "$bundle_dir/$b"/* dist/
+            find "$bundle_dir/$b" -maxdepth 1 -type f -exec cp {} dist/ \;
           done
           cp "apps/desktop/src-tauri/binaries/usagesc-${{ matrix.target }}" dist/cli/usagesc
           tar -czf "dist/usagesc_${USAGESC_VERSION}_${{ matrix.cli_os }}_${{ matrix.cli_arch }}.tar.gz" -C dist/cli usagesc
