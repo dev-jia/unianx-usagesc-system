@@ -95,3 +95,8 @@ pub async fn set_desktop_secret(
 pub fn get_desktop_secrets_status() -> HashMap<String, bool> {
     secrets_status()
 }
+
+#[tauri::command]
+pub fn get_desktop_secrets() -> HashMap<String, String> {
+    load_all_secrets()
+}

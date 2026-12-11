@@ -63,10 +63,10 @@ const savingKey = ref('')
 const isDesktop = typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__)
 const autostartEnabled = ref(false)
 const showInMenuBar = ref(true)
-const secretStatus = reactive<Record<string, boolean>>({
-  sync_token: false,
-  sync_username: false,
-  e2ee_passphrase: false,
+const savedSecrets = reactive<Record<string, string>>({
+  sync_token: '',
+  sync_username: '',
+  e2ee_passphrase: '',
 })
 const secretInputs = reactive<Record<string, string>>({
   sync_token: '',
@@ -81,14 +81,18 @@ const activePathsItem = computed(
 async function loadDesktopExtras() {
   if (!isDesktop || !window.__TAURI_INTERNALS__) return
   try {
-    const [auto, menuBar, status] = await Promise.all([
+    const [auto, menuBar, secrets] = await Promise.all([
       window.__TAURI_INTERNALS__.invoke<boolean>('get_autostart_enabled'),
       window.__TAURI_INTERNALS__.invoke<boolean>('get_show_in_menu_bar'),
-      window.__TAURI_INTERNALS__.invoke<Record<string, boolean>>('get_desktop_secrets_status'),
+      window.__TAURI_INTERNALS__.invoke<Record<string, string>>('get_desktop_secrets'),
     ])
     autostartEnabled.value = Boolean(auto)
     showInMenuBar.value = Boolean(menuBar)
-    Object.assign(secretStatus, status)
+    for (const key of ['sync_token', 'sync_username', 'e2ee_passphrase'] as const) {
+      const val = secrets[key] ?? ''
+      savedSecrets[key] = val
+      secretInputs[key] = val
+    }
   } catch {
     // ignore outside desktop
   }
@@ -193,18 +197,10 @@ async function persistSecret(key: 'sync_token' | 'sync_username' | 'e2ee_passphr
   await window.__TAURI_INTERNALS__.invoke('set_desktop_secret', { key, value })
 }
 
-async function onClearSecret(key: 'sync_token' | 'sync_username' | 'e2ee_passphrase') {
-  savingKey.value = `clear:${key}`
-  try {
-    await persistSecret(key, '')
-    secretInputs[key] = ''
-    await loadDesktopExtras()
-    pushToast(t('settings.savedToast'), 'success')
-  } catch (err) {
-    pushToast(t('settings.errorToast', { msg: err instanceof Error ? err.message : 'failed' }), 'error')
-  } finally {
-    savingKey.value = ''
-  }
+async function persistSecretIfChanged(key: 'sync_token' | 'sync_username' | 'e2ee_passphrase') {
+  const next = secretInputs[key].trim()
+  if (next === savedSecrets[key]) return
+  await persistSecret(key, next)
 }
 
 async function persistSyncChannelOnly() {
@@ -213,18 +209,11 @@ async function persistSyncChannelOnly() {
   }
   await getActiveAdapter().putSyncConfig({ ...syncDraft })
   if (isDesktop) {
-    if (secretInputs.sync_token.trim()) {
-      await persistSecret('sync_token', secretInputs.sync_token.trim())
-      secretInputs.sync_token = ''
+    await persistSecretIfChanged('sync_token')
+    if (syncDraft.provider === 'webdav') {
+      await persistSecretIfChanged('sync_username')
     }
-    if (syncDraft.provider === 'webdav' && secretInputs.sync_username.trim()) {
-      await persistSecret('sync_username', secretInputs.sync_username.trim())
-      secretInputs.sync_username = ''
-    }
-    if (secretInputs.e2ee_passphrase.trim()) {
-      await persistSecret('e2ee_passphrase', secretInputs.e2ee_passphrase.trim())
-      secretInputs.e2ee_passphrase = ''
-    }
+    await persistSecretIfChanged('e2ee_passphrase')
     await loadDesktopExtras()
   }
 }
@@ -318,9 +307,8 @@ async function onSaveE2ee() {
   savingKey.value = 'e2ee'
   try {
     await getActiveAdapter().putSyncConfig({ ...syncDraft })
-    if (isDesktop && secretInputs.e2ee_passphrase.trim()) {
-      await persistSecret('e2ee_passphrase', secretInputs.e2ee_passphrase.trim())
-      secretInputs.e2ee_passphrase = ''
+    if (isDesktop) {
+      await persistSecretIfChanged('e2ee_passphrase')
       await loadDesktopExtras()
     }
     pushToast(t('settings.savedToast'), 'success')
@@ -734,22 +722,12 @@ async function onTestConnect() {
 
         <div v-if="isDesktop" class="flex flex-wrap items-center gap-2">
           <span class="text-[12px] min-w-[130px]" style="color: var(--ds-gray-900)">{{ t('settings.githubPatLabel') }}</span>
-          <span class="ds-badge">{{ secretStatus.sync_token ? t('settings.secretConfigured') : t('settings.secretUnset') }}</span>
           <input
             v-model="secretInputs.sync_token"
             type="password"
             class="ds-input flex-1 min-w-[180px] font-mono-num"
-            :placeholder="secretStatus.sync_token ? t('settings.tokenKeepPlaceholder') : t('settings.tokenEnterPlaceholder')"
+            :placeholder="t('settings.tokenEnterPlaceholder')"
           />
-          <button
-            v-if="secretStatus.sync_token"
-            type="button"
-            class="ds-btn"
-            :disabled="savingKey === 'clear:sync_token'"
-            @click="onClearSecret('sync_token')"
-          >
-            {{ t('settings.clearSecret') }}
-          </button>
         </div>
       </div>
 
@@ -782,22 +760,12 @@ async function onTestConnect() {
 
         <div v-if="isDesktop" class="flex flex-wrap items-center gap-2">
           <span class="text-[12px] min-w-[130px]" style="color: var(--ds-gray-900)">{{ t('settings.giteaTokenLabel') }}</span>
-          <span class="ds-badge">{{ secretStatus.sync_token ? t('settings.secretConfigured') : t('settings.secretUnset') }}</span>
           <input
             v-model="secretInputs.sync_token"
             type="password"
             class="ds-input flex-1 min-w-[180px] font-mono-num"
-            :placeholder="secretStatus.sync_token ? t('settings.tokenKeepPlaceholder') : t('settings.tokenEnterPlaceholder')"
+            :placeholder="t('settings.tokenEnterPlaceholder')"
           />
-          <button
-            v-if="secretStatus.sync_token"
-            type="button"
-            class="ds-btn"
-            :disabled="savingKey === 'clear:sync_token'"
-            @click="onClearSecret('sync_token')"
-          >
-            {{ t('settings.clearSecret') }}
-          </button>
         </div>
       </div>
 
@@ -818,42 +786,22 @@ async function onTestConnect() {
         <div v-if="isDesktop" class="space-y-2">
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-[12px] min-w-[160px]" style="color: var(--ds-gray-900)">{{ t('settings.webdavUserLabel') }}</span>
-            <span class="ds-badge">{{ secretStatus.sync_username ? t('settings.secretConfigured') : t('settings.secretUnset') }}</span>
             <input
               v-model="secretInputs.sync_username"
               type="text"
               class="ds-input flex-1 min-w-[160px] font-mono-num"
-              :placeholder="secretStatus.sync_username ? t('settings.tokenKeepPlaceholder') : 'user@example.com'"
+              placeholder="user@example.com"
             />
-            <button
-              v-if="secretStatus.sync_username"
-              type="button"
-              class="ds-btn"
-              :disabled="savingKey === 'clear:sync_username'"
-              @click="onClearSecret('sync_username')"
-            >
-              {{ t('settings.clearSecret') }}
-            </button>
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-[12px] min-w-[160px]" style="color: var(--ds-gray-900)">{{ t('settings.webdavPassLabel') }}</span>
-            <span class="ds-badge">{{ secretStatus.sync_token ? t('settings.secretConfigured') : t('settings.secretUnset') }}</span>
             <input
               v-model="secretInputs.sync_token"
               type="password"
               class="ds-input flex-1 min-w-[160px] font-mono-num"
-              :placeholder="secretStatus.sync_token ? t('settings.tokenKeepPlaceholder') : t('settings.tokenEnterPlaceholder')"
+              :placeholder="t('settings.tokenEnterPlaceholder')"
             />
-            <button
-              v-if="secretStatus.sync_token"
-              type="button"
-              class="ds-btn"
-              :disabled="savingKey === 'clear:sync_token'"
-              @click="onClearSecret('sync_token')"
-            >
-              {{ t('settings.clearSecret') }}
-            </button>
           </div>
         </div>
       </div>
@@ -929,17 +877,8 @@ async function onTestConnect() {
           v-model="secretInputs.e2ee_passphrase"
           type="password"
           class="ds-input flex-1 min-w-[180px] font-mono-num"
-          :placeholder="secretStatus.e2ee_passphrase ? t('settings.tokenKeepPlaceholder') : t('settings.e2eePassPlaceholder')"
+          :placeholder="t('settings.e2eePassPlaceholder')"
         />
-        <button
-          v-if="secretStatus.e2ee_passphrase"
-          type="button"
-          class="ds-btn"
-          :disabled="savingKey === 'clear:e2ee_passphrase'"
-          @click="onClearSecret('e2ee_passphrase')"
-        >
-          {{ t('settings.clearSecret') }}
-        </button>
       </div>
 
       <div class="flex justify-end">

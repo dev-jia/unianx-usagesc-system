@@ -113,6 +113,7 @@ pub fn run() {
             get_engine_connection,
             keychain::set_desktop_secret,
             keychain::get_desktop_secrets_status,
+            keychain::get_desktop_secrets,
             get_autostart_enabled,
             set_autostart_enabled,
             get_show_in_menu_bar,
