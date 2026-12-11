@@ -156,8 +156,28 @@ jobs:
         run: |
           set -euo pipefail
           bundle_dir="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
-          app_path="$bundle_dir/macos/usagesc.app"
 
+          dmg_list=()
+          while IFS= read -r dmg; do
+            [ -n "$dmg" ] && dmg_list+=("$dmg")
+          done < <(find "$bundle_dir/dmg" -maxdepth 1 -type f -name '*.dmg' ! -name 'rw.*' | sort)
+          if [ "${#dmg_list[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly 1 DMG in $bundle_dir/dmg, found ${#dmg_list[@]}"
+            exit 1
+          fi
+          dmg_path="${dmg_list[0]}"
+
+          mnt="$(mktemp -d)"
+          cleanup() {
+            if [ -n "${mnt:-}" ]; then
+              hdiutil detach "$mnt" -quiet 2>/dev/null || hdiutil detach -force "$mnt" -quiet 2>/dev/null || true
+              rm -rf "$mnt"
+            fi
+          }
+          trap cleanup EXIT
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg_path"
+
+          app_path="$mnt/usagesc.app"
           for required in \
             "$app_path" \
             "$app_path/Contents/MacOS/usagesc-desktop" \
@@ -182,27 +202,6 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app_path"
           codesign --verify --strict --verbose=2 "$app_path/Contents/MacOS/usagesc"
           codesign -dvv "$app_path" 2>&1
-
-          dmg_list=()
-          while IFS= read -r dmg; do
-            [ -n "$dmg" ] && dmg_list+=("$dmg")
-          done < <(find "$bundle_dir/dmg" -maxdepth 1 -type f -name '*.dmg' ! -name 'rw.*' | sort)
-          if [ "${#dmg_list[@]}" -ne 1 ]; then
-            echo "::error::Expected exactly 1 DMG in $bundle_dir/dmg, found ${#dmg_list[@]}"
-            exit 1
-          fi
-          dmg_path="${dmg_list[0]}"
-
-          mnt="$(mktemp -d)"
-          cleanup() {
-            if [ -n "${mnt:-}" ]; then
-              hdiutil detach "$mnt" -quiet 2>/dev/null || hdiutil detach -force "$mnt" -quiet 2>/dev/null || true
-              rm -rf "$mnt"
-            fi
-          }
-          trap cleanup EXIT
-          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg_path"
-          codesign --verify --deep --strict --verbose=2 "$mnt/usagesc.app"
 
       - name: Collect artifacts (Windows)
         if: runner.os == 'Windows'
