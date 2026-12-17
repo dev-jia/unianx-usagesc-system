@@ -414,3 +414,118 @@ func TestPhase4SyncAPIContract(t *testing.T) {
 		t.Fatalf("unexpected sync/status: %v", stBody)
 	}
 }
+
+func TestStartupSyncConfigAndTrigger(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	cfg, err := config.Load(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Sync.IsSyncOnStartup() {
+		t.Fatalf("expected sync_on_startup default true")
+	}
+	if err := cfg.SetValue("sync.on_startup", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := cfg.GetValue("sync.on_startup"); err != nil || v != "false" {
+		t.Fatalf("GetValue(sync.on_startup) = (%q, %v), want (false, nil)", v, err)
+	}
+	if err := cfg.SetValue("sync.on_startup", "true"); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(filepath.Join(tmp, config.DBFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cat := pricing.NewCatalog(tmp)
+	_ = st.UpsertDevice(ctx, model.Device{DeviceID: cfg.DeviceID, DeviceName: cfg.DeviceName, IsLocal: true})
+
+	now := time.Now().UTC()
+	_, err = st.UpsertEvents(ctx, []model.UsageEvent{{
+		DeviceID: cfg.DeviceID, Tool: "claudecode", ExternalID: "startup-sync-1",
+		TimestampMS: now.UnixMilli(), MonthKey: now.Format("2006-01"), DayKey: now.Local().Format("2006-01-02"),
+		SessionIDHash: "s-startup", ProjectTag: "p-startup", Model: "claude-sonnet-4-5", Provider: "anthropic",
+		InputTokens: 500, OutputTokens: 100, ComputedCostUSD: 0.003,
+	}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := collector.NewManager(st, cfg, cat, claudecode.New())
+	srv := NewServer(tmp, st, cfg, mgr, cat, "startup-token")
+	mockStore := &apiMockSyncStorage{files: map[string][]byte{}}
+	syncedCh := make(chan struct{}, 2)
+	srv.storageFactory = func(sc model.SyncConfig, sec syncpkg.Secrets) (syncpkg.SyncStorage, error) {
+		syncedCh <- struct{}{}
+		return mockStore, nil
+	}
+	h := srv.Router()
+
+	doReq := func(method, path string, body []byte) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, bytes.NewReader(body))
+		r.Host = "127.0.0.1:18080"
+		r.Header.Set("Authorization", "Bearer startup-token")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	// 1. Disable sync_on_startup -> startup trigger skips.
+	if rec := doReq(http.MethodPut, "/api/v1/sync/config", []byte(`{"provider":"webdav","endpoint":"https://dav.example/dav","root_path":"usagesc","branch":"main","sync_interval_min":15,"sync_on_startup":false,"e2ee_enabled":false}`)); rec.Code != http.StatusOK {
+		t.Fatalf("PUT sync/config(false) failed: %d %s", rec.Code, rec.Body.String())
+	}
+	skipRec := doReq(http.MethodPost, "/api/v1/sync/trigger", []byte(`{"scan":false,"push":true,"pull":true,"startup":true}`))
+	if skipRec.Code != http.StatusOK {
+		t.Fatalf("POST startup trigger(disabled) failed: %d", skipRec.Code)
+	}
+	var skipResp map[string]any
+	_ = json.Unmarshal(skipRec.Body.Bytes(), &skipResp)
+	if skipResp["started"] != false || skipResp["skipped"] != true {
+		t.Fatalf("expected skipped startup sync, got: %v", skipResp)
+	}
+
+	// 2. Enable sync_on_startup -> startup trigger launches async once, second call is deduplicated.
+	if rec := doReq(http.MethodPut, "/api/v1/sync/config", []byte(`{"provider":"webdav","endpoint":"https://dav.example/dav","root_path":"usagesc","branch":"main","sync_interval_min":15,"sync_on_startup":true,"e2ee_enabled":false}`)); rec.Code != http.StatusOK {
+		t.Fatalf("PUT sync/config(true) failed: %d %s", rec.Code, rec.Body.String())
+	}
+	startRec := doReq(http.MethodPost, "/api/v1/sync/trigger", []byte(`{"scan":false,"push":true,"pull":true,"startup":true}`))
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("POST startup trigger(enabled) failed: %d", startRec.Code)
+	}
+	var startResp map[string]any
+	_ = json.Unmarshal(startRec.Body.Bytes(), &startResp)
+	if startResp["started"] != true {
+		t.Fatalf("expected started=true, got: %v", startResp)
+	}
+
+	select {
+	case <-syncedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for async startup sync")
+	}
+
+	// Wait briefly for sync completion.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		syncing, lastSynced, status, _ := srv.getSyncSnapshot()
+		if !syncing && status == "ok" && lastSynced > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	_, lastSynced, status, lastErr := srv.getSyncSnapshot()
+	if status != "ok" || lastSynced <= 0 {
+		t.Fatalf("startup sync did not complete cleanly: status=%q lastSynced=%d err=%q", status, lastSynced, lastErr)
+	}
+
+	// Duplicate startup trigger in same daemon lifecycle must be skipped.
+	dupRec := doReq(http.MethodPost, "/api/v1/sync/trigger", []byte(`{"scan":false,"push":true,"pull":true,"startup":true}`))
+	var dupResp map[string]any
+	_ = json.Unmarshal(dupRec.Body.Bytes(), &dupResp)
+	if dupResp["started"] != false || dupResp["skipped"] != true {
+		t.Fatalf("expected duplicate startup trigger to skip, got: %v", dupResp)
+	}
+}

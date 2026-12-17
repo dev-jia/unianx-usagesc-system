@@ -163,15 +163,30 @@ pub fn run() {
                 }
             }
 
-            // Hydrate OS Keychain credentials into Go daemon memory without writing plaintext to disk
+            notify::spawn_sse_and_poll_loop(handle.clone());
+
+            // Hydrate OS Keychain credentials into Go daemon memory without writing plaintext to disk,
+            // then trigger one cold-start remote sync (Go daemon skips if provider=none or sync_on_startup=false).
             let hydrate_app = handle.clone();
             tauri::async_runtime::spawn(async move {
                 let secrets = keychain::load_all_secrets();
                 let st = hydrate_app.state::<AppState>();
                 let _ = keychain::hydrate_engine_secrets(&st.http, &st.conn, &secrets).await;
+                let trigger_url = format!("{}/api/v1/sync/trigger", st.conn.base_url);
+                let _ = st
+                    .http
+                    .post(trigger_url)
+                    .bearer_auth(&st.conn.token)
+                    .json(&serde_json::json!({
+                        "scan": false,
+                        "push": true,
+                        "pull": true,
+                        "startup": true
+                    }))
+                    .send()
+                    .await;
             });
 
-            notify::spawn_sse_and_poll_loop(handle.clone());
             let _ = window::open_or_focus_main(&handle, None);
             Ok(())
         })

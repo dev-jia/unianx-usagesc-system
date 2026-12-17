@@ -276,7 +276,19 @@ type SyncConfig struct {
 	Branch          string `json:"branch"`
 	RootPath        string `json:"root_path"`
 	SyncIntervalMin int    `json:"sync_interval_min"`
+	SyncOnStartup   *bool  `json:"sync_on_startup,omitempty"`
 	E2EEEnabled     bool   `json:"e2ee_enabled"`
 	KeyCheck        string `json:"key_check,omitempty"`
 	InsecureTLS     bool   `json:"insecure_tls,omitempty"`
+}
+
+func BoolPtr(v bool) *bool {
+	return &v
+}
+
+func (s SyncConfig) IsSyncOnStartup() bool {
+	if s.SyncOnStartup == nil {
+		return true
+	}
+	return *s.SyncOnStartup
 }

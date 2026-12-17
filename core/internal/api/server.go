@@ -44,12 +44,15 @@ type Server struct {
 	cfg     *config.Config
 	secrets map[string]string
 
-	syncMu         sync.Mutex
-	syncing        bool
-	lastSyncedMS   int64
-	lastSyncStatus string
-	lastSyncError  string
-	storageFactory func(model.SyncConfig, syncpkg.Secrets) (syncpkg.SyncStorage, error)
+	syncMu            sync.Mutex
+	syncing           bool
+	lastSyncedMS      int64
+	lastSyncStatus    string
+	lastSyncError     string
+	lastSyncAttemptAt time.Time
+	startupSyncDone   bool
+	bgCtx             context.Context
+	storageFactory    func(model.SyncConfig, syncpkg.Secrets) (syncpkg.SyncStorage, error)
 }
 
 func NewServer(dataDir string, st *store.Store, cfg *config.Config, col *collector.Manager, cat *pricing.Catalog, token string) *Server {
@@ -73,18 +76,20 @@ func NewServer(dataDir string, st *store.Store, cfg *config.Config, col *collect
 		}
 	}
 	return &Server{
-		dataDir:        dataDir,
-		store:          st,
-		collector:      col,
-		pricing:        cat,
-		cfg:            cfg,
-		broker:         NewBroker(),
-		startedAt:      time.Now(),
-		token:          token,
-		secrets:        secrets,
-		lastSyncedMS:   lastSynced,
-		lastSyncStatus: initStatus,
-		storageFactory: syncpkg.NewStorage,
+		dataDir:           dataDir,
+		store:             st,
+		collector:         col,
+		pricing:           cat,
+		cfg:               cfg,
+		broker:            NewBroker(),
+		startedAt:         time.Now(),
+		token:             token,
+		secrets:           secrets,
+		lastSyncedMS:      lastSynced,
+		lastSyncStatus:    initStatus,
+		lastSyncAttemptAt: time.Now(),
+		bgCtx:             context.Background(),
+		storageFactory:    syncpkg.NewStorage,
 	}
 }
 
@@ -456,6 +461,38 @@ func (s *Server) getSyncSnapshot() (syncing bool, lastSyncedMS int64, status, la
 	return s.syncing, s.lastSyncedMS, status, s.lastSyncError
 }
 
+func (s *Server) lastSyncAttempt() time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastSyncAttemptAt
+}
+
+// TriggerStartupSync schedules at most one async bidirectional remote sync per daemon lifecycle
+// when a remote sync provider is configured and sync_on_startup is enabled.
+func (s *Server) TriggerStartupSync(ctx context.Context) bool {
+	s.mu.Lock()
+	if s.startupSyncDone || s.cfg == nil || s.cfg.Sync.Provider == "" || s.cfg.Sync.Provider == "none" || !s.cfg.Sync.IsSyncOnStartup() {
+		s.mu.Unlock()
+		return false
+	}
+	s.startupSyncDone = true
+	baseCtx := ctx
+	if baseCtx == nil {
+		baseCtx = s.bgCtx
+	}
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	s.mu.Unlock()
+
+	go func() {
+		syncCtx, cancel := context.WithTimeout(baseCtx, 2*time.Minute)
+		defer cancel()
+		_, _ = s.runRemoteSync(syncCtx, true, true, false)
+	}()
+	return true
+}
+
 func (s *Server) runRemoteSync(ctx context.Context, push, pull, force bool) (syncpkg.Report, error) {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
@@ -463,6 +500,7 @@ func (s *Server) runRemoteSync(ctx context.Context, push, pull, force bool) (syn
 	s.mu.Lock()
 	cfgCopy := *s.cfg
 	s.syncing = true
+	s.lastSyncAttemptAt = time.Now()
 	factory := s.storageFactory
 	s.mu.Unlock()
 	sec := s.currentSecrets()
@@ -622,14 +660,15 @@ func (s *Server) handleSyncTest(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSyncTrigger(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Scan  *bool `json:"scan"`
-		Push  bool  `json:"push"`
-		Pull  bool  `json:"pull"`
-		Force bool  `json:"force"`
+		Scan    *bool `json:"scan"`
+		Push    bool  `json:"push"`
+		Pull    bool  `json:"pull"`
+		Force   bool  `json:"force"`
+		Startup bool  `json:"startup"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 
-	runScan := true
+	runScan := !body.Startup
 	if body.Scan != nil {
 		runScan = *body.Scan
 	}
@@ -655,6 +694,16 @@ func (s *Server) handleSyncTrigger(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{
 		"ok":       true,
 		"ingested": ingested,
+	}
+
+	if body.Startup {
+		started := s.TriggerStartupSync(nil)
+		dirty, _ := s.store.DirtyMonthsCount(r.Context())
+		resp["started"] = started
+		resp["skipped"] = !started
+		resp["dirty_months"] = dirty
+		writeJSON(w, http.StatusOK, resp)
+		return
 	}
 
 	cfg := s.getCfg()
@@ -703,6 +752,9 @@ func (s *Server) handlePutSyncConfig(w http.ResponseWriter, r *http.Request) {
 	prevE2EE := s.cfg.Sync.E2EEEnabled
 	if sc.KeyCheck == "" {
 		sc.KeyCheck = s.cfg.Sync.KeyCheck
+	}
+	if sc.SyncOnStartup == nil {
+		sc.SyncOnStartup = model.BoolPtr(s.cfg.Sync.IsSyncOnStartup())
 	}
 	s.cfg.Sync = sc
 	s.cfg.SyncIntervalMin = sc.SyncIntervalMin
@@ -803,6 +855,9 @@ func RunDaemon(ctx context.Context, dataDir string, st *store.Store, cfg *config
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	srv.mu.Lock()
+	srv.bgCtx = runCtx
+	srv.mu.Unlock()
 
 	// Stdin EOF watchdog prevents orphan daemon processes if Tauri crashes.
 	if opts.StdinWatchdog {
@@ -829,7 +884,6 @@ func RunDaemon(ctx context.Context, dataDir string, st *store.Store, cfg *config
 	go func() {
 		ticker := time.NewTicker(poll)
 		defer ticker.Stop()
-		lastAutoSync := time.Now()
 		for {
 			select {
 			case <-runCtx.Done():
@@ -851,8 +905,8 @@ func RunDaemon(ctx context.Context, dataDir string, st *store.Store, cfg *config
 						syncEvery = 15 * time.Minute
 					}
 					dirtyCnt, _ := st.DirtyMonthsCount(runCtx)
-					if dirtyCnt > 0 && time.Since(lastAutoSync) >= 2*time.Minute || time.Since(lastAutoSync) >= syncEvery {
-						lastAutoSync = time.Now()
+					sinceLast := time.Since(srv.lastSyncAttempt())
+					if (dirtyCnt > 0 && sinceLast >= 2*time.Minute) || sinceLast >= syncEvery {
 						pushNeeded := dirtyCnt > 0
 						pullNeeded := true
 						go func(p, l bool) {
@@ -875,12 +929,12 @@ func RunDaemon(ctx context.Context, dataDir string, st *store.Store, cfg *config
 	line, _ := json.Marshal(handshake)
 	fmt.Println(string(line))
 
-	// Cold-start async LiteLLM pricing refresh (non-blocking; repairs $0 events only).
+	// Cold-start async LiteLLM pricing refresh (non-blocking; skips when local pricing.json is <24h old).
 	go func() {
-		updCtx, updCancel := context.WithTimeout(runCtx, 30*time.Second)
+		updCtx, updCancel := context.WithTimeout(runCtx, 25*time.Second)
 		defer updCancel()
-		snap, err := srv.pricing.RefreshFromLiteLLM(updCtx)
-		if err != nil {
+		snap, refreshed, err := srv.pricing.RefreshIfStale(updCtx, pricing.DefaultColdStartRefreshTTL)
+		if err != nil || !refreshed {
 			return
 		}
 		srv.recomputeCosts(runCtx, true)
@@ -890,6 +944,12 @@ func RunDaemon(ctx context.Context, dataDir string, st *store.Store, cfg *config
 			"updated_at_ms": snap.UpdatedAtMS,
 		})
 	}()
+
+	// Standalone CLI daemon triggers cold-start remote sync immediately;
+	// managed Tauri desktop triggers it after OS Keychain secrets finish hydrating.
+	if !opts.Managed {
+		srv.TriggerStartupSync(runCtx)
+	}
 
 	errCh := make(chan error, 1)
 	go func() {

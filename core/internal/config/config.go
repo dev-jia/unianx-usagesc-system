@@ -115,6 +115,7 @@ func DefaultConfig() (*Config, error) {
 			Branch:          "main",
 			RootPath:        "",
 			SyncIntervalMin: 15,
+			SyncOnStartup:   model.BoolPtr(true),
 			E2EEEnabled:     false,
 		},
 	}, nil
@@ -197,6 +198,9 @@ func Load(dataDir string) (*Config, error) {
 	if cfg.Sync.SyncIntervalMin <= 0 {
 		cfg.Sync.SyncIntervalMin = cfg.SyncIntervalMin
 	}
+	if cfg.Sync.SyncOnStartup == nil {
+		cfg.Sync.SyncOnStartup = model.BoolPtr(true)
+	}
 	return &cfg, nil
 }
 
@@ -248,6 +252,8 @@ func (c *Config) GetValue(key string) (string, error) {
 		return c.Sync.RootPath, nil
 	case "sync.interval_min":
 		return strconv.Itoa(c.Sync.SyncIntervalMin), nil
+	case "sync.on_startup", "sync.sync_on_startup":
+		return strconv.FormatBool(c.Sync.IsSyncOnStartup()), nil
 	case "sync.e2ee_enabled":
 		return strconv.FormatBool(c.Sync.E2EEEnabled), nil
 	case "sync.insecure_tls":
@@ -344,6 +350,12 @@ func (c *Config) SetValue(key, val string) error {
 		}
 		c.SyncIntervalMin = n
 		c.Sync.SyncIntervalMin = n
+	case "sync.on_startup", "sync.sync_on_startup":
+		b, err := strconv.ParseBool(val)
+		if err != nil {
+			return fmt.Errorf("invalid bool %q", val)
+		}
+		c.Sync.SyncOnStartup = model.BoolPtr(b)
 	case "sync.e2ee_enabled":
 		b, err := strconv.ParseBool(val)
 		if err != nil {
