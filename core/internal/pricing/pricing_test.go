@@ -5,8 +5,11 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -259,5 +262,143 @@ func TestCatalogAtomicRefreshAndFallback(t *testing.T) {
 	rawDisk, err := os.ReadFile(filepath.Join(dir, PricingFileName))
 	if err != nil || string(rawDisk) != payload {
 		t.Fatalf("on-disk pricing.json was altered after failed refresh: err=%v body=%q", err, string(rawDisk))
+	}
+}
+
+func TestDarwinScutilProxyParsing(t *testing.T) {
+	sample := `<dictionary> {
+  ExceptionsList : <array> {
+    0 : 127.0.0.1
+    1 : localhost
+    2 : *.local
+    3 : 169.254/16
+    4 : 192.168.0.0/16
+  }
+  ExcludeSimpleHostnames : 1
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7891
+  HTTPSProxy : 127.0.0.1
+  SOCKSEnable : 1
+  SOCKSPort : 7892
+  SOCKSProxy : 127.0.0.1
+}`
+	cfg := parseDarwinScutilProxy(sample)
+
+	httpsReq, _ := url.Parse("https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json")
+	u, err := cfg.proxyURL(httpsReq)
+	if err != nil || u == nil || u.String() != "http://127.0.0.1:7891" {
+		t.Fatalf("https proxy = (%v, %v), want http://127.0.0.1:7891", u, err)
+	}
+
+	httpReq, _ := url.Parse("http://example.com/test")
+	u, err = cfg.proxyURL(httpReq)
+	if err != nil || u == nil || u.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("http proxy = (%v, %v), want http://127.0.0.1:7890", u, err)
+	}
+
+	for _, bypassRaw := range []string{
+		"http://127.0.0.1:18080/api/v1/health",
+		"http://localhost:5173/",
+		"https://nas.local/dav",
+		"http://169.254.10.20/meta",
+		"http://192.168.1.50:3000/",
+		"http://intranet/api",
+	} {
+		reqURL, _ := url.Parse(bypassRaw)
+		if got, _ := cfg.proxyURL(reqURL); got != nil {
+			t.Fatalf("expected bypass for %s, got proxy %v", bypassRaw, got)
+		}
+	}
+
+	// SOCKS5 fallback when HTTP/HTTPS proxy disabled
+	socksOnly := parseDarwinScutilProxy(`<dictionary> {
+  HTTPEnable : 0
+  HTTPSEnable : 0
+  SOCKSEnable : 1
+  SOCKSProxy : 127.0.0.1
+  SOCKSPort : 1080
+}`)
+	u, err = socksOnly.proxyURL(httpsReq)
+	if err != nil || u == nil || u.String() != "socks5://127.0.0.1:1080" {
+		t.Fatalf("socks5 fallback = (%v, %v), want socks5://127.0.0.1:1080", u, err)
+	}
+}
+
+func TestConcurrentMirrorRacingAndStaleRefresh(t *testing.T) {
+	dir := t.TempDir()
+	validPayload := `{"race-winner-model":{"litellm_provider":"openai","input_cost_per_token":0.000003,"output_cost_per_token":0.000009}}`
+
+	// Slow mirror that blocks until request context is cancelled.
+	slowMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(5 * time.Second):
+			_, _ = w.Write([]byte(validPayload))
+		}
+	}))
+	defer slowMirror.Close()
+
+	// Invalid mirror returning 200 HTML (e.g. captive portal / proxy error page).
+	badMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<html><body>blocked</body></html>`))
+	}))
+	defer badMirror.Close()
+
+	// Fast valid mirror.
+	var fastHits atomic.Int32
+	fastMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fastHits.Add(1)
+		_, _ = w.Write([]byte(validPayload))
+	}))
+	defer fastMirror.Close()
+
+	cat := NewCatalog(dir)
+	cat.fetchURLs = []string{slowMirror.URL, badMirror.URL, fastMirror.URL}
+	cat.perMirrorTimeout = 2 * time.Second
+	cat.httpClient = fastMirror.Client()
+
+	started := time.Now()
+	snap, refreshed, err := cat.RefreshIfStale(context.Background(), DefaultColdStartRefreshTTL)
+	if err != nil || !refreshed {
+		t.Fatalf("RefreshIfStale initial failed: refreshed=%v err=%v", refreshed, err)
+	}
+	if elapsed := time.Since(started); elapsed > 1500*time.Millisecond {
+		t.Fatalf("concurrent race took too long (%v); slow mirror was not bypassed", elapsed)
+	}
+	if len(snap.Rates) != 1 || snap.Rates[0].ModelPattern != "race-winner-model" {
+		t.Fatalf("unexpected winner rates: %+v", snap.Rates)
+	}
+
+	// Second call within 24h TTL must skip network completely.
+	prevHits := fastHits.Load()
+	snap2, refreshed2, err := cat.RefreshIfStale(context.Background(), DefaultColdStartRefreshTTL)
+	if err != nil || refreshed2 {
+		t.Fatalf("expected RefreshIfStale to skip within TTL, got refreshed=%v err=%v", refreshed2, err)
+	}
+	if fastHits.Load() != prevHits || len(snap2.Rates) != 1 {
+		t.Fatalf("expected zero network hits when fresh")
+	}
+
+	// When all mirrors fail, error aggregates every mirror failure.
+	fail1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer fail1.Close()
+	fail2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer fail2.Close()
+
+	cat.fetchURLs = []string{fail1.URL, fail2.URL}
+	_, err = cat.RefreshFromLiteLLM(context.Background())
+	if err == nil {
+		t.Fatalf("expected aggregated error when all mirrors fail")
+	}
+	if !strings.Contains(err.Error(), "HTTP 502") || !strings.Contains(err.Error(), "HTTP 503") {
+		t.Fatalf("expected error to contain both mirror failures, got: %v", err)
 	}
 }

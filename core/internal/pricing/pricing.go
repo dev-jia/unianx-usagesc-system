@@ -258,9 +258,21 @@ func wildcardMatch(pattern, target string) bool {
 }
 
 const (
-	LiteLLMURL       = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
-	LiteLLMMirrorURL = "https://cdn.jsdelivr.net/gh/BerriAI/litellm@main/model_prices_and_context_window.json"
+	LiteLLMURL             = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
+	LiteLLMMirrorURL       = "https://cdn.jsdelivr.net/gh/BerriAI/litellm@main/model_prices_and_context_window.json"
+	LiteLLMFastlyMirrorURL = "https://fastly.jsdelivr.net/gh/BerriAI/litellm@main/model_prices_and_context_window.json"
+	LiteLLMGCoreMirrorURL  = "https://gcore.jsdelivr.net/gh/BerriAI/litellm@main/model_prices_and_context_window.json"
+
+	DefaultPerMirrorTimeout    = 15 * time.Second
+	DefaultColdStartRefreshTTL = 24 * time.Hour
 )
+
+var DefaultLiteLLMFetchURLs = []string{
+	LiteLLMURL,
+	LiteLLMMirrorURL,
+	LiteLLMFastlyMirrorURL,
+	LiteLLMGCoreMirrorURL,
+}
 
 type flexFloat64 float64
 
@@ -281,18 +293,31 @@ func (f *flexFloat64) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// NewHTTPClient builds an HTTP client honoring environment and Windows system proxies.
+// NewHTTPClient builds an HTTP client honoring environment, macOS, and Windows system proxies.
 func NewHTTPClient(timeout time.Duration, insecureTLS bool) *http.Client {
-	tr := &http.Transport{
-		Proxy: func(req *http.Request) (*url.URL, error) {
-			if u, err := http.ProxyFromEnvironment(req); err == nil && u != nil {
-				return u, nil
-			}
-			return detectSystemProxy(req)
-		},
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{
+			TLSHandshakeTimeout: 10 * time.Second,
+			ForceAttemptHTTP2:   true,
+		}
+	}
+	tr.Proxy = func(req *http.Request) (*url.URL, error) {
+		if u, err := http.ProxyFromEnvironment(req); err == nil && u != nil {
+			return u, nil
+		}
+		return detectSystemProxy(req)
 	}
 	if insecureTLS {
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		if tr.TLSClientConfig == nil {
+			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		} else {
+			cfg := tr.TLSClientConfig.Clone()
+			cfg.InsecureSkipVerify = true
+			tr.TLSClientConfig = cfg
+		}
 	}
 	return &http.Client{
 		Timeout:   timeout,
@@ -301,7 +326,7 @@ func NewHTTPClient(timeout time.Duration, insecureTLS bool) *http.Client {
 }
 
 func newPricingHTTPClient() *http.Client {
-	return NewHTTPClient(30*time.Second, false)
+	return NewHTTPClient(20*time.Second, false)
 }
 
 func fetchJSONBody(ctx context.Context, client *http.Client, targetURL string) ([]byte, error) {
@@ -323,6 +348,13 @@ func fetchJSONBody(ctx context.Context, client *http.Client, targetURL string) (
 	return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 }
 
+func mirrorLabel(rawURL string) string {
+	if u, err := url.Parse(rawURL); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return rawURL
+}
+
 // CatalogSnapshot captures a point-in-time view of the active pricing rates.
 type CatalogSnapshot struct {
 	Rates       []model.PricingRate
@@ -333,13 +365,14 @@ type CatalogSnapshot struct {
 
 // Catalog manages the single local LiteLLM pricing.json file and in-memory rates safely.
 type Catalog struct {
-	mu         sync.RWMutex
-	filePath   string
-	rates      []model.PricingRate
-	source     string
-	updatedAt  int64
-	fetchURLs  []string
-	httpClient *http.Client
+	mu               sync.RWMutex
+	filePath         string
+	rates            []model.PricingRate
+	source           string
+	updatedAt        int64
+	fetchURLs        []string
+	perMirrorTimeout time.Duration
+	httpClient       *http.Client
 }
 
 // NewCatalog initializes a pricing catalog backed by <dataDir>/pricing.json,
@@ -350,9 +383,10 @@ func NewCatalog(dataDir string) *Catalog {
 		filePath = filepath.Join(dataDir, PricingFileName)
 	}
 	c := &Catalog{
-		filePath:   filePath,
-		fetchURLs:  []string{LiteLLMURL, LiteLLMMirrorURL},
-		httpClient: newPricingHTTPClient(),
+		filePath:         filePath,
+		fetchURLs:        append([]string(nil), DefaultLiteLLMFetchURLs...),
+		perMirrorTimeout: DefaultPerMirrorTimeout,
+		httpClient:       newPricingHTTPClient(),
 	}
 	c.loadInitial()
 	return c
@@ -399,6 +433,33 @@ func (c *Catalog) Rates() []model.PricingRate {
 	return c.Snapshot().Rates
 }
 
+// NeedsRefresh reports whether the active pricing catalog is using builtin fallback
+// or is older than maxAge.
+func (c *Catalog) NeedsRefresh(maxAge time.Duration) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.source != "litellm" || c.updatedAt <= 0 {
+		return true
+	}
+	if maxAge <= 0 {
+		return true
+	}
+	return time.Since(time.UnixMilli(c.updatedAt)) >= maxAge
+}
+
+// RefreshIfStale refreshes LiteLLM pricing only when NeedsRefresh(maxAge) is true.
+// Returns (snapshot, refreshed, err).
+func (c *Catalog) RefreshIfStale(ctx context.Context, maxAge time.Duration) (CatalogSnapshot, bool, error) {
+	if !c.NeedsRefresh(maxAge) {
+		return c.Snapshot(), false, nil
+	}
+	snap, err := c.RefreshFromLiteLLM(ctx)
+	if err != nil {
+		return CatalogSnapshot{}, false, err
+	}
+	return snap, true, nil
+}
+
 func (c *Catalog) fetchLiteLLM(ctx context.Context) ([]byte, []model.PricingRate, int64, error) {
 	client := c.httpClient
 	if client == nil {
@@ -406,28 +467,57 @@ func (c *Catalog) fetchLiteLLM(ctx context.Context) ([]byte, []model.PricingRate
 	}
 	urls := c.fetchURLs
 	if len(urls) == 0 {
-		urls = []string{LiteLLMURL, LiteLLMMirrorURL}
+		urls = DefaultLiteLLMFetchURLs
 	}
-	var body []byte
-	var lastErr error
-	for _, u := range urls {
-		b, err := fetchJSONBody(ctx, client, u)
-		if err == nil {
-			body = b
-			lastErr = nil
-			break
+	perTimeout := c.perMirrorTimeout
+	if perTimeout <= 0 {
+		perTimeout = DefaultPerMirrorTimeout
+	}
+
+	type mirrorResult struct {
+		idx   int
+		url   string
+		body  []byte
+		rates []model.PricingRate
+		now   int64
+		err   error
+	}
+
+	raceCtx, raceCancel := context.WithCancel(ctx)
+	defer raceCancel()
+
+	ch := make(chan mirrorResult, len(urls))
+	for i, rawURL := range urls {
+		go func(idx int, targetURL string) {
+			attemptCtx, attemptCancel := context.WithTimeout(raceCtx, perTimeout)
+			defer attemptCancel()
+
+			body, err := fetchJSONBody(attemptCtx, client, targetURL)
+			if err != nil {
+				ch <- mirrorResult{idx: idx, url: targetURL, err: err}
+				return
+			}
+			now := time.Now().UnixMilli()
+			rates, err := parseLiteLLMJSON(body, now)
+			if err != nil {
+				ch <- mirrorResult{idx: idx, url: targetURL, err: err}
+				return
+			}
+			ch <- mirrorResult{idx: idx, url: targetURL, body: body, rates: rates, now: now}
+		}(i, rawURL)
+	}
+
+	errs := make([]string, len(urls))
+	for range urls {
+		res := <-ch
+		if res.err == nil {
+			raceCancel()
+			return res.body, res.rates, res.now, nil
 		}
-		lastErr = err
+		errs[res.idx] = fmt.Sprintf("%s: %v", mirrorLabel(res.url), res.err)
 	}
-	if lastErr != nil {
-		return nil, nil, 0, fmt.Errorf("fetch litellm: %w", lastErr)
-	}
-	now := time.Now().UnixMilli()
-	rates, err := parseLiteLLMJSON(body, now)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	return body, rates, now, nil
+
+	return nil, nil, 0, fmt.Errorf("fetch litellm failed across %d mirror(s): %s", len(urls), strings.Join(errs, "; "))
 }
 
 // RefreshFromLiteLLM downloads and validates LiteLLM pricing JSON first,
@@ -498,8 +588,9 @@ func writeFileAtomic(targetPath string, data []byte) error {
 // FetchLiteLLMRates downloads and parses LiteLLM pricing without mutating local files.
 func FetchLiteLLMRates(ctx context.Context) ([]model.PricingRate, error) {
 	cat := &Catalog{
-		fetchURLs:  []string{LiteLLMURL, LiteLLMMirrorURL},
-		httpClient: newPricingHTTPClient(),
+		fetchURLs:        append([]string(nil), DefaultLiteLLMFetchURLs...),
+		perMirrorTimeout: DefaultPerMirrorTimeout,
+		httpClient:       newPricingHTTPClient(),
 	}
 	_, rates, _, err := cat.fetchLiteLLM(ctx)
 	return rates, err
