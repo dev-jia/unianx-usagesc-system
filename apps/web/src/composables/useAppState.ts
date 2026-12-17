@@ -215,13 +215,24 @@ export async function connectLiveDaemon(baseUrl?: string, token?: string): Promi
 
   try {
     await liveAdapter.health()
-    const [pricing, devices] = await Promise.all([
+    const [pricing, devices, syncSt] = await Promise.all([
       liveAdapter.getPricing(),
       liveAdapter.getDevices(appState.includeEst),
+      liveAdapter.getSyncStatus().catch(() => null),
     ])
     appState.cnyRate = pricing.cny_rate > 0 ? pricing.cny_rate : 7.25
     appState.currency = pricing.currency || 'USD'
     appState.devices = devices
+    if (syncSt) {
+      appState.syncStatus = syncSt.status
+      appState.syncing = syncSt.syncing
+      appState.lastSyncedMS = syncSt.last_synced_ms
+      appState.lastSyncError = syncSt.last_error ?? ''
+      appState.dirtyMonths = syncSt.dirty_months
+      if (syncSt.status === 'error' && syncSt.last_error) {
+        pushToast(syncSt.last_error, 'error')
+      }
+    }
     appState.connectionStatus = 'connected'
     appState.showConnectPanel = false
     appState.lastUpdatedMS = Date.now()

@@ -53,6 +53,7 @@ const syncDraft = reactive<SyncConfig>({
   branch: 'main',
   root_path: 'usagesc',
   sync_interval_min: 15,
+  sync_on_startup: true,
   e2ee_enabled: false,
   insecure_tls: false,
 })
@@ -127,6 +128,7 @@ async function loadAllSettings() {
       branch: syncCfg.branch || 'main',
       root_path: syncCfg.root_path || 'usagesc',
       sync_interval_min: syncCfg.sync_interval_min || 15,
+      sync_on_startup: syncCfg.sync_on_startup !== false,
       e2ee_enabled: Boolean(syncCfg.e2ee_enabled),
       insecure_tls: Boolean(syncCfg.insecure_tls),
     })
@@ -814,6 +816,21 @@ async function onTestConnect() {
           <span style="color: var(--ds-gray-900)">{{ t('settings.intervalMin') }}</span>
           <input v-model.number="syncDraft.sync_interval_min" type="number" min="1" class="ds-input w-full font-mono-num" />
         </label>
+      </div>
+
+      <div v-if="syncDraft.provider !== 'none'" class="space-y-0.5">
+        <label class="inline-flex items-center gap-2 text-[12px] font-medium cursor-pointer select-none">
+          <input
+            v-model="syncDraft.sync_on_startup"
+            type="checkbox"
+            class="accent-[var(--ds-accent-blue)]"
+            data-testid="sync-on-startup-checkbox"
+          />
+          <span>{{ t('settings.syncOnStartupLabel') }}</span>
+        </label>
+        <p class="text-[11px] m-0" style="color: var(--ds-gray-900)">
+          {{ t('settings.syncOnStartupHint') }}
+        </p>
       </div>
 
       <!-- Dynamic parameters for GitHub -->

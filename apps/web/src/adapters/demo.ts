@@ -263,7 +263,7 @@ function buildDemoSeed(): DemoSeed {
     rates,
     overrides: [{ id: 1, tool: 'opencode', model_pattern: 'deepseek-*', multiplier: 0.5, priority: 10 }],
     budgets: [{ id: 1, name: 'Daily spend cap', period: 'daily', scope_tool: '*', metric: 'cost_usd', limit_value: 25, warn_percent: 80, enabled: true }],
-    syncConfig: { provider: 'github', endpoint: 'https://api.github.com', repo: 'demo/usagesc-sync', branch: 'main', root_path: 'usagesc', sync_interval_min: 15, e2ee_enabled: true },
+    syncConfig: { provider: 'github', endpoint: 'https://api.github.com', repo: 'demo/usagesc-sync', branch: 'main', root_path: 'usagesc', sync_interval_min: 15, sync_on_startup: true, e2ee_enabled: true },
     cnyRate: 7.25,
     currency: 'USD',
   }

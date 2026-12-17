@@ -272,6 +272,7 @@ export interface SyncConfig {
   branch: string
   root_path: string
   sync_interval_min: number
+  sync_on_startup?: boolean
   e2ee_enabled: boolean
   key_check?: string
   insecure_tls?: boolean
